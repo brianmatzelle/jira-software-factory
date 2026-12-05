@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software Factory</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="signin" class="signin hidden">
+  <h1>Software Factory</h1>
+  <p class="lede">Jira tickets in, merged changes out. Each factory has its own webhook, its own repositories and an orchestrator you talk to.</p>
+  <section class="card" id="open-card">
+    <h2>Open a factory</h2>
+    <form id="open-form">
+      <label>Factory token <input id="open-token" type="password" autocomplete="off" placeholder="fct_..."></label>
+      <button>Open</button>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Make a factory</h2>
+    <form id="make-form">
+      <label>Name <input id="make-name" maxlength="60" placeholder="Payments team"></label>
+      <label>Password <input id="make-invite" type="password" autocomplete="off"></label>
+      <button>Make it and get its key</button>
+    </form>
+  </section>
+  <p id="signin-error" class="error"></p>
+</main>
+
+<div id="app" class="app hidden">
+  <header>
+    <strong id="fac-name"></strong>
+    <span id="capacity" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="signout" class="quiet">Close factory</button>
+  </header>
+  <div class="columns">
+    <div class="col">
+      <section class="card" id="setup">
+        <h2>Connect Jira</h2>
+        <p class="muted">In Jira: Settings, System, WebHooks, Create a webhook. Paste this URL and secret, and tick "Issue: created, updated".</p>
+        <dl>
+          <dt>URL</dt><dd><code id="hook-url"></code></dd>
+          <dt>Secret</dt><dd><code id="hook-secret"></code></dd>
+        </dl>
+        <p id="token-once" class="notice hidden"></p>
+        <details id="jira-back">
+          <summary>Write back to Jira: <span id="jira-state" class="muted"></span></summary>
+          <p class="muted">Optional. With an Atlassian API token the factory comments on a ticket when its run ends, and can move it.</p>
+          <form id="jira-form" class="stack">
+            <input id="jira-site" placeholder="https://yours.atlassian.net" autocomplete="off">
+            <input id="jira-email" placeholder="the Atlassian account's email" autocomplete="off">
+            <input id="jira-token" type="password" placeholder="API token" autocomplete="off">
+            <input id="jira-done" placeholder="move merged tickets to (e.g. Done; blank: leave them)" autocomplete="off">
+            <div class="row"><button>Save</button><button type="button" id="jira-clear" class="quiet">Disconnect</button></div>
+          </form>
+          <p id="jira-error" class="error"></p>
+        </details>
+        <h2>Repositories</h2>
+        <ul id="repos" class="plain"></ul>
+        <form id="repo-form" class="row">
+          <input id="repo-name" placeholder="name" maxlength="40">
+          <input id="repo-desc" placeholder="what it is">
+          <label class="check"><input id="repo-demo" type="checkbox" checked> seed a demo app</label>
+          <button>Add</button>
+        </form>
+        <p id="repo-error" class="error"></p>
+      </section>
+      <section class="card" id="chat-card">
+        <h2>Orchestrator</h2>
+        <p class="muted">Tell it how tickets map to repositories and VMs: "an agent per repo, please".</p>
+        <div id="chat" class="chat"></div>
+        <form id="chat-form" class="row">
+          <input id="chat-text" placeholder="Say how tickets should be routed" maxlength="8000" autocomplete="off">
+          <button id="chat-send">Send</button>
+        </form>
+        <details>
+          <summary>Policy in force (version <span id="policy-version"></span>)</summary>
+          <pre id="policy"></pre>
+        </details>
+      </section>
+    </div>
+    <div class="col">
+      <section class="card">
+        <h2>Tickets</h2>
+        <table id="board">
+          <thead><tr><th>Ticket</th><th>Summary</th><th>Repo</th><th>Run</th><th>State</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="board-empty" class="muted">Nothing from Jira yet.</p>
+      </section>
+      <section class="card hidden" id="run-card">
+        <div class="row">
+          <h2 id="run-title"></h2>
+          <span class="spacer"></span>
+          <span id="run-conn" class="muted"></span>
+          <button id="run-cancel" class="quiet">Cancel run</button>
+          <button id="run-retry" class="quiet">Run again</button>
+        </div>
+        <p id="run-meta" class="muted"></p>
+        <div id="trace" class="trace"></div>
+      </section>
+    </div>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

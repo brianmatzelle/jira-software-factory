@@ -1,0 +1,62 @@
+# factory.yaml: the whole topology, in one place. `bin/factory up` makes it so.
+#
+# An orchestrator (the hub) and the VMs under it. Every VM is a sosa box: a cloud-hypervisor microVM with no
+# network interface, reached over vsock. On a host whose CPU can nest virtualization the orchestrator is itself
+# a VM and these are inside it; on this host (no nested virtualization) they are its siblings under one sosad.
+# The hub reaches everything through the addresses below and nothing else, so the file reads the same either way.
+
+hub:
+  listen: 127.0.0.1:8800
+  public_url: https://factory.starting.cc
+  home: ~/.factory                 # the DSN, the forge's tokens, the invite code (0700)
+
+sosa:
+  home: ~/.sosa-factory            # the factory's own sosad: its boxes, its relay, its spend
+  preview_base: 18400              # host ports for the service VMs' app ports start here
+
+services:                          # long-lived VMs, made in this order, never idle-stopped
+  db:
+    box: svc-db
+    stack: fac-postgres
+    mem: 2G
+    cpus: 2
+    disk: 20G
+    port: 5432
+    host_port: 18400               # 127.0.0.1:18400 on the host -> 5432 in the VM
+  git:
+    box: svc-git
+    stack: fac-forge
+    mem: 2G
+    cpus: 2
+    disk: 20G
+    port: 3000
+    host_port: 18408
+
+agents:                            # VMs made on demand
+  orchestrator:                    # one per factory: the agent you tell how tickets map to repos and VMs
+    stack: fac-orchestrator
+    mem: 2G
+    cpus: 2
+    disk: 8G
+    idle: 20                       # minutes without a turn before it sleeps
+  programmer:                      # one per ticket, or one per repo, as the factory's policy says
+    stack: fac-programmer
+    mem: 4G
+    cpus: 2
+    disk: 12G
+    idle: 30
+  reviewer:                        # one per run, for as long as its merge request is open
+    stack: fac-reviewer
+    mem: 2G
+    cpus: 2
+    disk: 12G
+
+capacity:
+  runs: 3                          # runs under way at once, across every factory; the rest wait in the queue
+
+limits:
+  review_rounds: 3                 # request-changes rounds before a run stops and waits for a person
+  step_retries: 2                  # tries of a step that failed for a reason that may pass (a VM, the forge)
+  lease_s: 60                      # a hub that stops renewing a run's lease for this long has lost the run
+
+forgejo_version: 15.0.12

@@ -1,0 +1,26 @@
+name = "fac-forge"
+description = "the factory's git VM: Forgejo, the remote every agent pushes to and every merge request lives on"
+
+[box]
+mem = "2G"
+cpus = 2
+disk = "20G"
+
+[agent]                # a service VM: nobody sends it turns
+user = "sosa"
+sudo = false
+cwd = "/srv/app"
+max_turns = 5
+
+[app]
+dir = "/srv/app"
+run = "tools/run"
+health = "tools/health"
+ports = [3000]
+ready_s = 90
+
+[egress]               # only for importing a repository a factory's owner names
+allow = ["github.com:443", "gitlab.com:443", "codeberg.org:443"]
+
+[env]
+FORGEJO_WORK_DIR = "/srv/forge"

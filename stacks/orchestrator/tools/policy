@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""policy: the factory's routing policy and the state it is decided from.
+
+    policy state        the factory as the hub last wrote it: repositories, what Jira has sent, the policy in force
+    policy show         the policy as it stands in this box
+    policy check        read a policy (JSON) on stdin and say what is wrong with it, changing nothing
+    policy set          read a policy (JSON) on stdin, check it, and save it; the hub applies it when the turn ends
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import policylib  # noqa: E402  the hub's own checker, shipped with the stack
+
+DIR = "/srv/factory"
+STATE, POLICY = os.path.join(DIR, "state.json"), os.path.join(DIR, "policy.json")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "state":
+        print(open(STATE).read())
+    elif cmd == "show":
+        print(open(POLICY).read())
+    elif cmd in ("check", "set"):
+        try:
+            p = json.load(sys.stdin)
+        except ValueError as e:
+            sys.exit(f"policy: that isn't JSON ({e})")
+        repos = [r["name"] for r in json.load(open(STATE)).get("repos", [])]
+        clean, problems = policylib.validate(p, repos)
+        if problems:
+            sys.exit("policy: not saved:\n" + "\n".join(" - " + x for x in problems))
+        if cmd == "set":
+            with open(POLICY + ".tmp", "w") as f:
+                json.dump(clean, f, indent=2)
+            os.replace(POLICY + ".tmp", POLICY)
+            print("saved; the hub applies it when this turn ends")
+        else:
+            print("well formed")
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

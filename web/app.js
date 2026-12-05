@@ -1,0 +1,226 @@
+// The factory's web client. One page: connect Jira, add repositories, talk to the orchestrator, watch runs.
+// Live progress is read with fetch (so the token goes in a header, not the URL) from the hub's SSE streams.
+// A run's stream is resumed after the last seq this page has: `Last-Event-ID`.
+'use strict';
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let token = localStorage.getItem('factory.token') || '';
+let factory = null, selected = null, runCtl = null, boardCtl = null, lastSeq = 0, deltaEl = null, deltaRole = null;
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+                                body: body ? JSON.stringify(body) : (method === 'GET' ? undefined : '') });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.message || ('HTTP ' + r.status)), { status: r.status, body: d });
+  return d;
+}
+
+// -- an SSE stream over fetch: calls on(event, data, id) for each event; resolves when the server ends it
+async function sse(path, headers, on, signal) {
+  const r = await fetch(path, { headers: { authorization: 'Bearer ' + token, ...headers }, signal });
+  if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      let ev = 'message', data = '', id = null;
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event: ')) ev = line.slice(7);
+        else if (line.startsWith('data: ')) data += line.slice(6);
+        else if (line.startsWith('id: ')) id = line.slice(4);
+      }
+      if (data) on(ev, JSON.parse(data), id);
+    }
+  }
+}
+
+// -- signing in
+function show(signedIn) { $('signin').classList.toggle('hidden', signedIn); $('app').classList.toggle('hidden', !signedIn); }
+async function open() {
+  try { factory = await api('GET', '/v1/factory'); } catch (e) { token = ''; localStorage.removeItem('factory.token'); show(false); if (e.status !== 401) $('signin-error').textContent = e.message; return; }
+  show(true); renderFactory(); loadChat(); loadBoard(); watchBoard();
+}
+$('open-form').addEventListener('submit', (e) => { e.preventDefault(); token = $('open-token').value.trim(); localStorage.setItem('factory.token', token); $('signin-error').textContent = ''; open(); });
+$('make-form').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('signin-error').textContent = '';
+  try {
+    const d = await api('POST', '/v1/factories', { name: $('make-name').value, invite: $('make-invite').value });
+    token = d.token; localStorage.setItem('factory.token', token);
+    await open();
+    const n = $('token-once'); n.classList.remove('hidden');
+    n.textContent = 'This factory\'s key, shown once. Keep it: it opens the factory here and is the Bearer token for its API. ' + d.token;
+    history.replaceState(null, '', '/');
+  } catch (err) { $('signin-error').textContent = err.message; }
+});
+$('signout').addEventListener('click', () => { localStorage.removeItem('factory.token'); location.reload(); });
+
+function renderFactory() {
+  $('fac-name').textContent = factory.name;
+  $('hook-url').textContent = factory.webhook_url; $('hook-secret').textContent = factory.webhook_secret;
+  const c = factory.capacity;
+  $('capacity').textContent = `${c.under_way} of ${c.runs_at_once} runs under way on this host` + (c.queued ? `, ${c.queued} queued` : '');
+  const ul = $('repos'); ul.replaceChildren();
+  for (const r of factory.repos) { const li = el('li'); li.append(el('strong', null, r.name), el('span', 'muted', r.description ? '  ' + r.description : '')); ul.append(li); }
+  if (!factory.repos.length) ul.append(el('li', 'muted', 'None yet. Add one so tickets have somewhere to go.'));
+  const j = factory.jira || {};
+  $('jira-state').textContent = j.connected ? `on, as ${j.email}` + (j.done_transition ? `, merged tickets go to ${j.done_transition}` : '') : 'off';
+  if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
+  $('policy').textContent = JSON.stringify(factory.policy, null, 2); $('policy-version').textContent = factory.policy_version;
+}
+async function refreshFactory() { try { factory = await api('GET', '/v1/factory'); renderFactory(); } catch (e) { /* the next change tries again */ } }
+$('jira-form').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('jira-error').textContent = '';
+  try {
+    await api('PUT', '/v1/factory/jira', { site: $('jira-site').value.trim(), email: $('jira-email').value.trim(), token: $('jira-token').value.trim(), done_transition: $('jira-done').value.trim() });
+    $('jira-token').value = ''; await refreshFactory();
+  } catch (err) { $('jira-error').textContent = err.message; }
+});
+$('jira-clear').addEventListener('click', async () => {
+  $('jira-error').textContent = '';
+  try { await api('PUT', '/v1/factory/jira', {}); await refreshFactory(); } catch (err) { $('jira-error').textContent = err.message; }
+});
+$('repo-form').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('repo-error').textContent = '';
+  try { await api('POST', '/v1/repos', { name: $('repo-name').value, description: $('repo-desc').value, demo: $('repo-demo').checked }); $('repo-name').value = $('repo-desc').value = ''; refreshFactory(); }
+  catch (err) { $('repo-error').textContent = err.message; }
+});
+
+// -- the orchestrator
+function chatLine(line) {
+  const b = line.body || {}, m = el('div', 'msg ' + line.role);
+  m.append(el('span', 'who', line.role === 'you' ? 'you' : line.role === 'orchestrator' ? 'orchestrator' : line.role === 'policy' ? 'policy applied' : 'factory'));
+  if (b.parts && b.parts.length) for (const p of b.parts) m.append(p.text != null ? document.createTextNode(p.text.trim() + '\n') : el('span', 'step', '$ ' + p.step));
+  else m.append(document.createTextNode(b.text || ''));
+  if (b.error) m.append(el('span', 'step', 'stopped: ' + b.error));
+  return m;
+}
+async function loadChat() {
+  const d = await api('GET', '/v1/chat'); const box = $('chat'); box.replaceChildren(...d.lines.map(chatLine)); box.scrollTop = box.scrollHeight;
+  $('chat-send').disabled = d.busy;
+}
+$('chat-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('chat-text').value.trim(); if (!text) return;
+  $('chat-text').value = ''; $('chat-send').disabled = true;
+  const box = $('chat'); let live = null;
+  const say = (node) => { box.append(node); box.scrollTop = box.scrollHeight; };
+  try {
+    const r = await fetch('/v1/chat', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'HTTP ' + r.status);
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const raw = buf.slice(0, i); buf = buf.slice(i + 1); if (!raw.trim()) continue;
+        const ev = JSON.parse(raw);
+        if (ev.type === 'line') { if (ev.line.role === 'orchestrator' && live) { live.remove(); live = null; } say(chatLine(ev.line)); }
+        else if (ev.type === 'status' && ev.text) { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(el('span', 'step', ev.text)); }
+        else if (ev.type === 'delta') { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(document.createTextNode(ev.text)); box.scrollTop = box.scrollHeight; }
+        else if (ev.type === 'tool') { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(el('span', 'step', '$ ' + (ev.input_summary || ev.name))); }
+        else if (ev.type === 'error') { say(el('div', 'msg system', ev.message)); }
+      }
+    }
+  } catch (err) { say(el('div', 'msg system', err.message)); }
+  if (live) live.remove();
+  $('chat-send').disabled = false; refreshFactory(); loadBoard();
+});
+
+// -- the board
+async function loadBoard() {
+  const d = await api('GET', '/v1/issues'); const tb = $('board').tBodies[0]; tb.replaceChildren();
+  $('board-empty').classList.toggle('hidden', d.issues.length > 0);
+  for (const i of d.issues) {
+    const tr = el('tr'); if (selected && selected.issue === i.key) tr.className = 'sel';
+    const st = i.state || 'none';
+    tr.append(el('td', null, i.key), el('td', null, i.summary), el('td', null, i.repo || '—'), el('td', null, i.run ? `#${i.run}` + (i.attempt > 1 ? ` (try ${i.attempt})` : '') : '—'));
+    const td = el('td'); td.append(el('span', 'badge ' + st, i.state ? i.state + (i.rounds ? ` · round ${i.rounds}` : '') : (i.status || 'seen'))); tr.append(td);
+    tr.addEventListener('click', () => select(i));
+    tb.append(tr);
+  }
+  if (selected) { const cur = d.issues.find((x) => x.key === selected.issue); if (cur && cur.run !== selected.run) select(cur); else if (cur) runMeta(); }
+}
+async function watchBoard() {
+  if (boardCtl) boardCtl.abort(); boardCtl = new AbortController();
+  for (;;) {
+    try { await sse('/v1/stream', {}, (ev) => { if (ev === 'board') { loadBoard(); refreshFactory(); } }, boardCtl.signal); }
+    catch (e) { if (boardCtl.signal.aborted) return; }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+// -- one run, live
+function select(i) {
+  selected = { issue: i.key, run: i.run }; lastSeq = 0; deltaEl = null;
+  $('run-card').classList.remove('hidden'); $('trace').replaceChildren();
+  $('run-title').textContent = i.run ? `${i.key} · run #${i.run}` : i.key;
+  for (const tr of $('board').tBodies[0].rows) tr.classList.toggle('sel', tr.cells[0].textContent === i.key);
+  if (runCtl) runCtl.abort();
+  runMeta();
+  if (i.run) follow(i.run); else $('trace').append(el('p', 'ev status', 'No run yet for this ticket. It starts when the ticket moves to the trigger status with a route, or with "Run again".'));
+}
+async function runMeta() {
+  if (!selected) return;
+  $('run-retry').classList.toggle('hidden', false);
+  if (!selected.run) { $('run-meta').textContent = ''; $('run-cancel').classList.add('hidden'); return; }
+  try {
+    const r = await api('GET', '/v1/runs/' + selected.run);
+    const over = ['merged', 'failed', 'cancelled'].includes(r.state);
+    $('run-cancel').classList.toggle('hidden', over); $('run-retry').classList.toggle('hidden', !over);
+    $('run-meta').textContent = [`state: ${r.state}`, r.queue_position ? `queue position ${r.queue_position}, waiting for ${r.waiting_for}` : '',
+      `repo: ${r.repo}`, `branch: ${r.branch}`, r.box ? `VM: ${r.box}` : '', r.pr_number ? `merge request !${r.pr_number}` : '',
+      r.rounds ? `review rounds: ${r.rounds}` : '', Number(r.cost_usd) ? `$${Number(r.cost_usd).toFixed(2)}` : '', r.error ? `error: ${r.error}` : ''].filter(Boolean).join('  ·  ');
+  } catch (e) { $('run-meta').textContent = e.message; }
+}
+function traceEvent(kind, d) {
+  const t = $('trace'), stick = t.scrollTop + t.clientHeight >= t.scrollHeight - 30;
+  if (kind === 'delta') {
+    if (!deltaEl || deltaRole !== d.role) { deltaEl = el('p', 'ev delta ' + d.role); deltaEl.append(el('span', 'role', d.role + ': ')); deltaRole = d.role; t.append(deltaEl); }
+    deltaEl.append(document.createTextNode(d.text));
+  } else {
+    deltaEl = null;
+    let text = '', cls = 'ev ' + kind;
+    if (kind === 'state') { text = '— ' + d.state + (d.repo ? ` (${d.repo}${d.grouping ? ', one VM per ' + d.grouping : ''})` : '') + (d.error ? ': ' + d.error : ''); runMeta(); }
+    else if (kind === 'status') text = d.text;
+    else if (kind === 'turn') text = d.phase === 'start' ? `${d.role}'s turn begins in ${d.box}` : `${d.role}'s turn ended${d.ok ? '' : ': ' + d.error}${d.cost_usd ? ` ($${d.cost_usd.toFixed(2)})` : ''}`;
+    else if (kind === 'tool') text = `${d.name} ${d.summary}`.trim();
+    else if (kind === 'pr') text = `merge request !${d.number} ${d.action}` + (d.title ? `: ${d.title}` : '');
+    else if (kind === 'review') { cls += d.verdict === 'approved' ? '' : ' changes'; text = `review by ${d.by}: ${d.verdict === 'approved' ? 'APPROVED' : 'CHANGES REQUESTED'}\n${d.body}` + (d.comments || []).map((c) => `\n  ${c.path}:${c.line || '?'}  ${c.body}`).join(''); }
+    else if (kind === 'error') text = d.text + (d.retry_in_s ? `  (try ${d.try} of ${d.of}; again in ${d.retry_in_s} s)` : '');
+    else text = JSON.stringify(d);
+    t.append(el('p', cls, text));
+  }
+  if (stick) t.scrollTop = t.scrollHeight;
+}
+async function follow(run) {
+  runCtl = new AbortController(); const ctl = runCtl; let ended = false;
+  while (!ended && !ctl.signal.aborted) {
+    try {
+      $('run-conn').textContent = 'live';
+      await sse(`/v1/runs/${run}/stream`, lastSeq ? { 'last-event-id': String(lastSeq) } : {}, (ev, d, id) => {
+        if (ev === 'end') { ended = true; return; }
+        if (id && Number(id) <= lastSeq) return;          // never shown twice
+        if (id) lastSeq = Number(id);
+        traceEvent(ev, d);
+      }, ctl.signal);
+    } catch (e) { if (ctl.signal.aborted) return; }
+    if (!ended) { $('run-conn').textContent = `reconnecting after event ${lastSeq}`; await new Promise((r) => setTimeout(r, 1500)); }
+  }
+  if (ended) { $('run-conn').textContent = 'ended'; runMeta(); }
+}
+$('run-cancel').addEventListener('click', async () => { if (selected && selected.run) { try { await api('POST', `/v1/runs/${selected.run}/cancel`); } catch (e) { $('run-meta').textContent = e.message; } } });
+$('run-retry').addEventListener('click', async () => {
+  if (!selected) return;
+  try { const d = await api('POST', `/v1/issues/${encodeURIComponent(selected.issue)}/runs`); await loadBoard(); select({ key: selected.issue, run: d.run }); }
+  catch (e) { $('run-meta').textContent = e.message; }
+});
+
+const joining = location.pathname === '/join';
+if (joining) $('open-card').classList.add('hidden');
+if (token && !joining) open(); else show(false);

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The keeper's `run`: Forgejo in the foreground on $PORT. The first run in a box writes its settings with secrets
+# of that box's own. A bake's proving run leaves settings in the image; they are a bake box's, so the first real
+# box that starts from the image throws them away with whatever the bake made, and writes its own. A box's own
+# settings are never touched again.
+set -euo pipefail
+W=/srv/forge
+INI=$W/app.ini
+BOX=${SOSA_BOX:-$(hostname)}
+mine=$(cat "$W/.box" 2>/dev/null || true)
+if [ ! -s "$INI" ] || [ -z "$mine" ] || { [[ $mine == bake-* ]] && [[ $BOX != bake-* ]]; }; then
+  rm -rf "$W/data" "$W/custom" "$INI"
+  umask 077
+  cat > "$INI" <<INI
+APP_NAME = factory forge
+RUN_USER = $(id -un)
+WORK_PATH = $W
+
+[server]
+HTTP_ADDR = 127.0.0.1
+ROOT_URL = http://127.0.0.1:3000/
+DISABLE_SSH = true
+OFFLINE_MODE = true
+LANDING_PAGE = explore
+
+[database]
+DB_TYPE = sqlite3
+PATH = $W/data/forgejo.db
+
+[repository]
+ROOT = $W/data/repositories
+DEFAULT_BRANCH = main
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = $(forgejo generate secret SECRET_KEY)
+INTERNAL_TOKEN = $(forgejo generate secret INTERNAL_TOKEN)
+
+[oauth2]
+JWT_SECRET = $(forgejo generate secret JWT_SECRET)
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+
+[actions]
+ENABLED = false
+
+[mailer]
+ENABLED = false
+
+[proxy]
+PROXY_ENABLED = true
+PROXY_URL = http://127.0.0.1:3128
+PROXY_HOSTS = **
+
+[log]
+MODE = console
+LEVEL = Warn
+INI
+  echo "$BOX" > "$W/.box"
+fi
+exec forgejo web --config "$INI" --work-path "$W" --port "$PORT"

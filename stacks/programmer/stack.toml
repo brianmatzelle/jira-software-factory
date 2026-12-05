@@ -1,0 +1,24 @@
+name = "fac-programmer"
+description = "a programmer: one ticket at a time, on a branch of the repository the factory cloned into /srv/work"
+
+[box]
+mem = "4G"
+cpus = 2
+disk = "12G"
+
+[agent]
+user = "sosa"
+sudo = true            # root in the box is exactly the box; it installs what the repository's tests need
+cwd = "/srv/work"
+model = "claude-sonnet-5-5"
+max_turns = 200
+timeout_s = 3600       # a turn is killed past an hour; what it wrote so far is kept and pushed
+memory = true          # what it learns about a repository stays in the box: the point of one VM per repo
+max_budget_usd = 10
+
+[egress]               # the git VM and nothing else. A repository whose build fetches packages needs its
+allow = ["@FORGE_UPSTREAM@"]   # registry named here.
+
+[env]
+FORGE_UPSTREAM = "@FORGE_UPSTREAM@"
+FORGE_URL = "http://127.0.0.1:3000"

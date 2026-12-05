@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""mr: this run's merge request on the factory's forge.
+
+    mr show                         its title, state, branch, head commit, and whether it can merge
+    mr diff                         the whole diff against the base branch
+    mr comments                     every review and comment on it, oldest first, inline ones with file and line
+    mr comment -m TEXT              say something on it (a reply to a review, a note for the other agent)
+    mr review approve -m TEXT       (the reviewer only) the changes are right as they stand: they will be merged
+    mr review request-changes -m TEXT [--at PATH:LINE:TEXT ...]
+                                    (the reviewer only) changes are required; each --at is an inline comment on
+                                    a line of the new file. The programmer is sent all of it.
+
+Which merge request, and who you are on the forge, come from /srv/factory/ctx.json and /srv/factory/token, which
+the factory writes before each turn. Exit 0 on success; anything else prints why.
+"""
+import argparse
+import base64
+import json
+import sys
+import urllib.error
+import urllib.request
+
+CTX = "/srv/factory/ctx.json"
+
+
+def die(msg):
+    print(f"mr: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def load():
+    try:
+        ctx = json.load(open(CTX))
+        tok = open("/srv/factory/token").read().strip()
+    except (OSError, ValueError) as e:
+        die(f"no run here yet ({e})")
+    if not ctx.get("pr"):
+        die("this run has no merge request yet: the factory opens it after the programmer's first turn")
+    return ctx, tok
+
+
+def api(ctx, tok, method, path, body=None, raw=False):
+    url = f"{ctx['forge']}/api/v1/repos/{ctx['repo']}{path}"
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Authorization": f"token {tok}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            got = r.read()
+    except urllib.error.HTTPError as e:
+        die(f"the forge said {e.code} to {method} {path}: {e.read().decode(errors='replace')[:300]}")
+    except OSError as e:
+        die(f"the forge didn't answer ({e})")
+    if raw:
+        return got.decode(errors="replace")
+    return json.loads(got) if got else {}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="mr", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("show")
+    sub.add_parser("diff")
+    sub.add_parser("comments")
+    c = sub.add_parser("comment")
+    c.add_argument("-m", required=True)
+    r = sub.add_parser("review")
+    r.add_argument("verdict", choices=["approve", "request-changes"])
+    r.add_argument("-m", required=True)
+    r.add_argument("--at", action="append", default=[])
+    a = ap.parse_args()
+    ctx, tok = load()
+    n = ctx["pr"]
+    if a.cmd == "show":
+        p = api(ctx, tok, "GET", f"/pulls/{n}")
+        print(f"!{n} {p['title']}\nstate: {p['state']}{' (merged)' if p.get('merged') else ''}   mergeable: {p.get('mergeable')}\n"
+              f"{p['head']['ref']} -> {p['base']['ref']}   head {p['head']['sha'][:12]}\n\n{p.get('body') or ''}")
+    elif a.cmd == "diff":
+        sys.stdout.write(api(ctx, tok, "GET", f"/pulls/{n}.diff", raw=True))
+    elif a.cmd == "comments":
+        rows = []
+        for rv in api(ctx, tok, "GET", f"/pulls/{n}/reviews"):
+            rows.append((rv.get("submitted_at") or "", f"[review {rv['state']}] {rv['user']['login']}: {rv.get('body') or ''}"))
+            for ic in api(ctx, tok, "GET", f"/pulls/{n}/reviews/{rv['id']}/comments"):
+                rows.append((ic.get("created_at") or "", f"  {ic.get('path')}:{ic.get('position') or ic.get('original_position') or '?'}  "
+                                                         f"{ic['user']['login']}: {ic.get('body') or ''}"))
+        for cm in api(ctx, tok, "GET", f"/issues/{n}/comments"):
+            rows.append((cm.get("created_at") or "", f"[comment] {cm['user']['login']}: {cm.get('body') or ''}"))
+        print("\n".join(t for _, t in sorted(rows, key=lambda x: x[0])) or "(nothing yet)")
+    elif a.cmd == "comment":
+        api(ctx, tok, "POST", f"/issues/{n}/comments", {"body": a.m})
+        print("said")
+    elif a.cmd == "review":
+        if ctx.get("role") != "reviewer":
+            die("only the reviewer gives a verdict; say what you have to say with `mr comment`")
+        inline = []
+        for spec in a.at:
+            parts = spec.split(":", 2)
+            if len(parts) != 3 or not parts[1].isdigit():
+                die(f"--at is PATH:LINE:TEXT, not {spec!r}")
+            inline.append({"path": parts[0], "new_position": int(parts[1]), "body": parts[2]})
+        event = "APPROVED" if a.verdict == "approve" else "REQUEST_CHANGES"
+        p = api(ctx, tok, "GET", f"/pulls/{n}")
+        api(ctx, tok, "POST", f"/pulls/{n}/reviews", {"event": event, "body": a.m, "comments": inline, "commit_id": p["head"]["sha"]})
+        print(f"review submitted: {event}")
+
+
+if __name__ == "__main__":
+    main()

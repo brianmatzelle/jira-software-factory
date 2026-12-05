@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The keeper's `health`: exit 0 when the instance on $PORT takes connections.
+exec /usr/lib/postgresql/16/bin/pg_isready -q -h 127.0.0.1 -p "$PORT"

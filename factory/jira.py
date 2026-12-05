@@ -1,0 +1,146 @@
+"""jira.py: Jira Cloud's side. Verifying and reading a webhook; writing back to a ticket; an emitter for tests.
+
+A Jira Cloud webhook registered with a secret arrives with
+    X-Hub-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret>
+    X-Atlassian-Webhook-Identifier: <an id that is the same on every retry of this delivery>
+    X-Atlassian-Webhook-Retry: <n>          on a retry
+Jira retries a delivery that isn't answered 2xx in time, so the same event can come several times, and two
+events for one ticket can come out of order. Stdlib only.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+
+def verify(secret, raw, header):
+    """The signature header is for these bytes under this secret. Constant time; False for anything malformed."""
+    if not header or "=" not in header:
+        return False
+    algo, _, sent = header.strip().partition("=")
+    if algo.lower() != "sha256":
+        return False
+    want = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, sent.strip().lower())
+
+
+def dedupe_key(headers, raw):
+    """What makes two deliveries the same delivery: Jira's own id for it, or failing that, its bytes."""
+    return headers.get("x-atlassian-webhook-identifier") or "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _text(v):
+    """A description: a string in webhooks today; Atlassian Document Format (a tree) from the v3 API."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        own = v.get("text") or ""
+        kids = "".join(_text(c) for c in v.get("content") or [])
+        return own + kids + ("\n" if v.get("type") in ("paragraph", "heading", "listItem", "codeBlock") else "")
+    if isinstance(v, list):
+        return "".join(_text(c) for c in v)
+    return ""
+
+
+def parse(payload):
+    """-> {"event", "at", "issue": {...}, "status_to", "status_from"} or None when the payload carries no issue.
+    Only what the factory uses, by name; everything else in the payload is kept in the delivery row as it came."""
+    issue = payload.get("issue") if isinstance(payload, dict) else None
+    if not isinstance(issue, dict) or not issue.get("key"):
+        return None
+    f = issue.get("fields") or {}
+    site = ""
+    if isinstance(issue.get("self"), str) and "/rest/" in issue["self"]:
+        site = issue["self"].split("/rest/")[0]
+    to = frm = None
+    for item in (payload.get("changelog") or {}).get("items") or []:
+        if item.get("field") == "status":
+            to, frm = item.get("toString"), item.get("fromString")
+    return {
+        "event": payload.get("webhookEvent") or "",
+        "at": int(payload.get("timestamp") or 0),
+        "status_to": to, "status_from": frm,
+        "issue": {
+            "key": str(issue["key"])[:64], "jira_id": str(issue.get("id") or ""),
+            "project": (f.get("project") or {}).get("key") or str(issue["key"]).rsplit("-", 1)[0],
+            "type": (f.get("issuetype") or {}).get("name"),
+            "summary": str(f.get("summary") or "")[:500],
+            "description": _text(f.get("description")).strip()[:20000],
+            "labels": [str(x) for x in f.get("labels") or []][:50],
+            "components": [str(c.get("name")) for c in f.get("components") or [] if isinstance(c, dict)][:50],
+            "status": (f.get("status") or {}).get("name"),
+            "url": f"{site}/browse/{issue['key']}" if site else None,
+        },
+    }
+
+
+# -- writing back (optional: a factory that gave an API token)
+class Client:
+    def __init__(self, conf):
+        self.site = (conf.get("site") or "").rstrip("/")
+        self.auth = "Basic " + base64.b64encode(f"{conf.get('email')}:{conf.get('token')}".encode()).decode()
+        self.ok = bool(self.site and conf.get("email") and conf.get("token"))
+
+    def call(self, method, path, body=None):
+        req = urllib.request.Request(self.site + path, data=None if body is None else json.dumps(body).encode(), method=method,
+                                     headers={"Authorization": self.auth, "Content-Type": "application/json", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = r.read()
+        return json.loads(got) if got else {}
+
+    def comment(self, key, text):
+        return self.call("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
+
+    def transition(self, key, name):
+        for t in self.call("GET", f"/rest/api/2/issue/{key}/transitions").get("transitions") or []:
+            if (t.get("name") or "").lower() == name.lower() or ((t.get("to") or {}).get("name") or "").lower() == name.lower():
+                return self.call("POST", f"/rest/api/2/issue/{key}/transitions", {"transition": {"id": t["id"]}})
+        return None
+
+
+# -- the emitter: a webhook shaped and signed as Jira Cloud's, for tests and for a demo without a Jira site
+def payload_for(key, status, frm, summary, description="", project=None, type_="Task", labels=(), components=()):
+    project = project or key.rsplit("-", 1)[0]
+    return {
+        "timestamp": int(time.time() * 1000), "webhookEvent": "jira:issue_updated", "issue_event_type_name": "issue_generic",
+        "user": {"displayName": "the emitter"},
+        "issue": {"id": str(abs(hash(key)) % 10 ** 6), "key": key, "self": f"https://emitter.invalid/rest/api/2/issue/{key}",
+                  "fields": {"summary": summary, "description": description, "labels": list(labels),
+                             "components": [{"name": c} for c in components], "project": {"key": project, "name": project},
+                             "issuetype": {"name": type_}, "status": {"name": status}}},
+        "changelog": {"id": "1", "items": [{"field": "status", "fieldtype": "jira", "fromString": frm, "toString": status}]},
+    }
+
+
+def send(url, secret, payload, delivery_id=None, retry=0, sign=True):
+    raw = json.dumps(payload).encode()
+    h = {"Content-Type": "application/json", "X-Atlassian-Webhook-Identifier": delivery_id or str(uuid.uuid4()),
+         "User-Agent": "Atlassian Webhook HTTP Client"}
+    if sign:
+        h["X-Hub-Signature"] = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if retry:
+        h["X-Atlassian-Webhook-Retry"] = str(retry)
+    req = urllib.request.Request(url, data=raw, method="POST", headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        try:
+            return e.code, json.loads(body)
+        except ValueError:
+            return e.code, {"raw": body.decode(errors="replace")[:200]}
+
+
+def emit(a):
+    split = lambda s: [x.strip() for x in s.split(",") if x.strip()]  # noqa: E731
+    p = payload_for(a.key, a.status, a.frm, a.summary, a.description, a.project, a.type, split(a.labels), split(a.components))
+    did = a.id or str(uuid.uuid4())
+    print(*send(a.url, a.secret, p, did))
+    if a.twice:
+        print(*send(a.url, a.secret, p, did, retry=1), "(the same delivery again)")
+    return 0

@@ -1,0 +1,21 @@
+name = "fac-orchestrator"
+description = "a factory's orchestrator: told in plain words how tickets map to repositories and VMs, it writes the routing policy"
+
+[box]
+mem = "2G"
+cpus = 2
+disk = "8G"
+
+[agent]
+user = "sosa"
+sudo = false
+cwd = "/srv/factory"
+model = "claude-sonnet-5-5"
+tools = ["Bash", "Read", "Glob", "Grep"]
+max_turns = 40
+timeout_s = 600
+memory = true
+max_budget_usd = 2
+
+[egress]               # it reaches nothing: the hub puts the factory's state in the box and reads the policy out
+allow = []

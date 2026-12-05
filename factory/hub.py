@@ -1,0 +1,567 @@
+"""hub.py: the factory's one HTTP service. Webhooks in, the API, live progress out, and the web client.
+
+  POST /hooks/jira/{factory}           Jira Cloud's webhook for one factory. Authenticated by its HMAC signature
+                                       (X-Hub-Signature) under that factory's secret; answered in milliseconds
+                                       from one transaction (intake.py); safe to deliver any number of times.
+
+  GET  /join                           the page to give someone, with the password: they name a factory and get its key
+  POST /v1/factories   {name, invite}  make a factory -> {id, token, webhook_url, webhook_secret}. `invite` is the
+                                       sign-up password (`factory invite`); the token is the factory's API key,
+                                       shown once; everything below needs `Authorization: Bearer <token>`. The
+                                       factory's orchestrator VM is made at once.
+  GET  /v1/factory                     the factory: webhook URL and secret, repositories, policy, capacity
+  PUT  /v1/factory/jira {site,email,token,done_transition}   optional: lets the factory comment on tickets
+  POST /v1/repos       {name, description?, import_url?, demo?}   a repository on the git VM (demo: with a small seeded app)
+  GET  /v1/policy | PUT /v1/policy     the routing policy, by hand (the orchestrator chat is the usual way)
+  GET  /v1/chat?after=N                the conversation with the orchestrator
+  POST /v1/chat        {text}          say something to it -> NDJSON: status, delta, tool, done|error, line, end
+  GET  /v1/issues                      every Issue with its latest Run
+  GET  /v1/issues/{key}                one Issue and all its Runs
+  POST /v1/issues/{key}/runs           a new Run for it (a retry) -> 201 {run} | 409 when one is under way
+  GET  /v1/runs/{id}                   a Run: state, queue position, VM, merge request, cost
+  POST /v1/runs/{id}/cancel            ask for it to stop -> 202
+  GET  /v1/runs/{id}/events?after=N    its trace, a page at a time (JSON)
+  GET  /v1/runs/{id}/stream            its trace, live (SSE). Each event's id is its seq; `Last-Event-ID` (or
+                                       ?after=N) resumes after that seq with nothing lost and nothing repeated.
+  GET  /v1/stream                      SSE: {"type":"board"} whenever anything on the factory's board changed
+  GET  /v1/deliveries                  the last webhooks and what each one did
+  GET  /health                         the hub, the database, the daemon, the git VM
+
+The stream is the trace table read forward. An agent's output is written to Postgres first and a NOTIFY says so;
+a watcher is sent what is in the table past the seq it has. So a reconnect, a second watcher, a hub restart and
+"show me yesterday's run" are all the same read.
+"""
+import hashlib
+import http.server
+import json
+import os
+import queue
+import re
+import secrets
+import threading
+import time
+import urllib.parse
+
+import psycopg
+
+from . import chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, intake, jira as jiramod, policy as policymod, sosa as sosamod
+from .db import J, LIVE, TERMINAL
+
+WEB = os.path.join(config.REPO, "web")
+DEMO = os.path.join(config.REPO, "demo", "seed")
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/join": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+MAX_BODY = 2 << 20
+REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+
+
+def log(msg):
+    print(time.strftime("%F %T ") + msg, flush=True)
+
+
+def dumps(o):
+    return json.dumps(o, default=str)
+
+
+def digest(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+class Refused(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+class Bus:
+    """Who is waiting for what changed. Postgres says a run has new events (NOTIFY); every stream watching that
+    run wakes and reads the table. If the listener is down, streams still wake every few seconds and read."""
+
+    def __init__(self):
+        self.cv, self.v = threading.Condition(), {}
+
+    def bump(self, key):
+        with self.cv:
+            self.v[key] = self.v.get(key, 0) + 1
+            self.cv.notify_all()
+
+    def version(self, key):
+        with self.cv:
+            return self.v.get(key, 0)
+
+    def wait(self, key, seen, timeout):
+        with self.cv:
+            self.cv.wait_for(lambda: self.v.get(key, 0) != seen, timeout)
+            return self.v.get(key, 0)
+
+
+class Hub:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        dsn = config.read_secret(cfg, "dsn")
+        fj = config.read_secret(cfg, "forge.json")
+        if not dsn or not fj:
+            raise SystemExit("the hub's home has no DSN or forge token yet: run `factory up` first")
+        self.dsn = dsn
+        self.db = dbmod.DB(dsn, size=16)
+        self.db.migrate()
+        self.sosa = sosamod.Daemon(cfg["sosa"]["home"])
+        self.forge = forgemod.Forge(config.forge_url(cfg), json.loads(fj)["token"])
+        self.forge_admin = json.loads(fj)["admin"]
+        self.bus = Bus()
+        self.engine = enginemod.Engine(cfg, self.db, self.sosa, self.forge)
+        self.chat = chatmod.Chat(cfg, self.db, self.sosa)
+        self.wrong = {}
+        self.public = cfg["hub"]["public_url"].rstrip("/")
+
+    def start(self):
+        threading.Thread(target=self.listen_forever, daemon=True, name="listen").start()
+        self.engine.start()
+
+    def listen_forever(self):
+        """One connection that only listens. What it hears wakes streams, the scheduler, and a run being cancelled."""
+        while True:
+            try:
+                with psycopg.connect(self.dsn, autocommit=True) as c:
+                    for ch in ("run_events", "board", "run_ctl", "queue"):
+                        c.execute(f"LISTEN {ch}")
+                    log("listening to Postgres")
+                    for n in c.notifies():
+                        if n.channel == "run_events":
+                            self.bus.bump(("run", int(n.payload)))
+                        elif n.channel == "board":
+                            self.bus.bump(("board", n.payload))
+                        elif n.channel == "run_ctl":
+                            self.engine.on_cancel(int(n.payload))
+                        elif n.channel == "queue":
+                            self.engine.poke()
+            except Exception as e:  # noqa: BLE001
+                log(f"listen: {type(e).__name__}: {e}; again in 2 s")
+                time.sleep(2)
+
+    # -- factories
+    def factory_by_token(self, token):
+        return self.db.one("SELECT * FROM factories WHERE token_hash = %s", digest(token)) if token else None
+
+    def make_factory(self, name, invite, where):
+        want = config.read_secret(self.cfg, "invite")
+        t = time.time()
+        tries = self.wrong[where] = [x for x in self.wrong.get(where, []) if t - x < 600]
+        if len(tries) >= 8:
+            raise Refused(429, "slow_down", "too many wrong passwords from here; try again in ten minutes")
+        if not want or not isinstance(invite, str) or not secrets.compare_digest(invite.strip().encode(), want.encode()):
+            tries.append(t)
+            raise Refused(403, "invite", "that isn't the password")
+        name = re.sub(r"[^\w .-]", "", str(name or ""))[:60].strip() or "a factory"
+        fid = "f" + secrets.token_hex(4)
+        token, secret = "fct_" + secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        try:                                    # its corner of the git VM: an org and two bot accounts of its own
+            self.forge.make_org(fid)
+            fg = {"org": fid, "dev": {"user": f"{fid}-dev", "token": self.forge.make_bot(f"{fid}-dev")},
+                  "rev": {"user": f"{fid}-rev", "token": self.forge.make_bot(f"{fid}-rev")}}
+        except forgemod.ForgeError as e:
+            raise Refused(502, "forge", f"the git VM couldn't set up the factory: {e}")
+        with self.db.tx():
+            self.db.q("INSERT INTO factories (id, name, token_hash, webhook_secret, forge, policy) VALUES (%s, %s, %s, %s, %s, %s)",
+                      fid, name, digest(token), secret, J(fg), J(policymod.DEFAULT))
+            self.db.q("INSERT INTO policy_versions (factory_id, version, policy, author) VALUES (%s, 1, %s, 'default')", fid, J(policymod.DEFAULT))
+        log(f"factory {fid} ({name}) made from {where}")
+        threading.Thread(target=self.chat.warm, args=(fid,), daemon=True).start()     # its orchestrator, ready before it's spoken to
+        return {"id": fid, "name": name, "token": token, "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": secret}
+
+    def factory_view(self, fac):
+        fid = fac["id"]
+        live = self.db.one("SELECT count(*) AS n FROM runs WHERE state = ANY(%s)", list(LIVE))["n"]
+        queued = self.db.one("SELECT count(*) AS n FROM runs WHERE state = 'queued'")["n"]
+        j = fac["jira"] or {}
+        return {"id": fid, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
+                "repos": self.db.q("SELECT name, description, forge_path, base FROM repos WHERE factory_id = %s ORDER BY name", fid),
+                "policy": fac["policy"], "policy_version": fac["policy_version"],
+                "jira": {"site": j.get("site"), "email": j.get("email"), "connected": bool(j.get("token")), "done_transition": j.get("done_transition")},
+                "capacity": {"runs_at_once": self.cfg["capacity"]["runs"], "under_way": live, "queued": queued},
+                "orchestrator_busy": fid in self.chat.busy}
+
+    def make_repo(self, fac, b):
+        name = str(b.get("name") or "").strip().lower()
+        if not REPO_NAME.match(name):
+            raise Refused(400, "name", "a repository's name is lower-case letters, digits, . _ - (up to 40)")
+        if self.db.one("SELECT 1 FROM repos WHERE factory_id = %s AND name = %s", fac["id"], name):
+            raise Refused(409, "exists", f"there is already a repository named {name}")
+        org, fg = fac["forge"]["org"], fac["forge"]
+        desc = str(b.get("description") or "")[:300]
+        writers = (fg["dev"]["user"], fg["rev"]["user"])
+        try:
+            if b.get("import_url"):
+                self.forge.migrate_repo(org, name, str(b["import_url"]), desc, writers)
+            else:
+                self.forge.make_repo(org, name, desc, writers)
+                if b.get("demo"):
+                    files = {}
+                    for root, _, fns in os.walk(DEMO):
+                        for fn in fns:
+                            p = os.path.join(root, fn)
+                            files[os.path.relpath(p, DEMO)] = open(p).read()
+                    self.forge.commit_files(f"{org}/{name}", "main", files, "A small app to work on")
+            info = self.forge.call("GET", f"/repos/{org}/{name}")
+            self.forge.protect(f"{org}/{name}", info.get("default_branch") or "main", self.forge_admin)
+        except forgemod.ForgeError as e:
+            raise Refused(502, "forge", str(e))
+        self.db.q("INSERT INTO repos (factory_id, name, forge_path, description, base) VALUES (%s, %s, %s, %s, %s)",
+                  fac["id"], name, f"{org}/{name}", desc, info.get("default_branch") or "main")
+        self.db.q("SELECT pg_notify('board', %s)", fac["id"])
+        return {"name": name, "forge_path": f"{org}/{name}", "description": desc}
+
+    # -- reads
+    def issues(self, fid):
+        return self.db.q(
+            "SELECT i.key, i.summary, i.project, i.type, i.status, i.labels, i.components, i.url, i.updated_at, "
+            "r.id AS run, r.state, r.attempt, r.repo, r.rounds, r.pr_number, r.error, r.cost_usd, r.queued_at, r.finished_at "
+            "FROM issues i LEFT JOIN LATERAL (SELECT * FROM runs WHERE issue_id = i.id ORDER BY attempt DESC LIMIT 1) r ON true "
+            "WHERE i.factory_id = %s ORDER BY COALESCE(r.queued_at, i.updated_at) DESC LIMIT 300", fid)
+
+    def run_view(self, fid, rid):
+        r = self.db.one(
+            "SELECT r.id, r.state, r.attempt, r.trigger, r.repo, r.route, r.group_key, r.branch, r.box, r.reviewer_box, r.pr_number, r.pr_url, "
+            "r.head_sha, r.rounds, r.cancel_requested, r.error, r.cost_usd, r.last_seq, r.queued_at, r.started_at, r.finished_at, "
+            "i.key AS issue, i.summary, i.url AS issue_url FROM runs r JOIN issues i ON i.id = r.issue_id WHERE r.id = %s AND r.factory_id = %s",
+            rid, fid)
+        if r is None:
+            raise Refused(404, "no_run", "no such run")
+        if r["state"] == "queued":
+            r["queue_position"] = self.db.one("SELECT count(*) AS n FROM runs WHERE state = 'queued' AND (queued_at, id) <= (%s, %s)",
+                                              r["queued_at"], r["id"])["n"]
+            blocker = self.db.one("SELECT id FROM runs WHERE factory_id = %s AND group_key = %s AND state = ANY(%s) LIMIT 1",
+                                  fid, r["group_key"], list(LIVE))
+            r["waiting_for"] = (f"run {blocker['id']}, which has this repository's VM" if blocker else "a free slot")
+        return r
+
+    def health(self):
+        out = {"ok": True}
+        for name, fn in (("database", lambda: self.db.one("SELECT 1 AS ok")), ("sosad", self.sosa.health),
+                         ("git", lambda: self.forge.healthy() or (_ for _ in ()).throw(OSError("not answering")))):
+            try:
+                got = fn()
+                out[name] = "ok" if name != "sosad" else {"ok": True, "relay": bool(got.get("relay")), "vms_up": got.get("boxes_up")}
+            except Exception as e:  # noqa: BLE001
+                out[name], out["ok"] = f"down: {str(e)[:120]}", False
+        return out
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "factory-hub"
+
+    def log_message(self, *a):
+        pass
+
+    @property
+    def hub(self):
+        return self.server.hub
+
+    def where(self):
+        ip = self.client_address[0]
+        return (self.headers.get("cf-connecting-ip") or ip) if ip in ("127.0.0.1", "::1") else ip
+
+    def end_headers(self):
+        self.send_header("x-robots-tag", "noindex, nofollow")
+        self.send_header("x-content-type-options", "nosniff")
+        super().end_headers()
+
+    def reply(self, code, obj):
+        data = dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.send_header("cache-control", "no-store")
+        if self.close_connection:
+            self.send_header("connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def raw_body(self):
+        try:
+            n = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > MAX_BODY:
+            self.close_connection = True
+            raise Refused(413, "too_big", "a body needs a content-length of at most 2 MB")
+        self.took = True
+        return self.rfile.read(n) if n else b""
+
+    def body(self):
+        raw = self.raw_body()
+        try:
+            d = json.loads(raw) if raw else {}
+        except ValueError:
+            raise Refused(400, "bad_json", "the body isn't JSON")
+        if not isinstance(d, dict):
+            raise Refused(400, "bad_json", "the body must be an object")
+        return d
+
+    def factory(self):
+        auth = self.headers.get("authorization") or ""
+        fac = self.hub.factory_by_token(auth[7:].strip() if auth.lower().startswith("bearer ") else None)
+        if fac is None:
+            raise Refused(401, "token", "this needs a factory's token: Authorization: Bearer ...")
+        return fac
+
+    def handle_one(self, method):
+        self.took = False
+        try:
+            self.route(method)
+        except Refused as e:
+            self.reply(e.status, {"ok": False, "error": e.code, "message": e.message})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except psycopg.Error as e:
+            log(f"{method} {self.path}: database: {e}")
+            self.close_connection = True
+            self.reply(503, {"ok": False, "error": "database", "message": "the database isn't answering; try again"})
+        except Exception as e:  # noqa: BLE001
+            log(f"{method} {self.path}: {type(e).__name__}: {e}")
+            self.close_connection = True
+            self.reply(500, {"ok": False, "error": "internal", "message": "the hub hit an error"})
+        if method in ("POST", "PUT") and not self.took:
+            self.close_connection = True      # a body nobody read would be taken for the next request
+
+    def do_GET(self):
+        self.handle_one("GET")
+
+    def do_HEAD(self):
+        self.handle_one("GET")
+
+    def do_POST(self):
+        self.handle_one("POST")
+
+    def do_PUT(self):
+        self.handle_one("PUT")
+
+    def route(self, method):
+        url = urllib.parse.urlparse(self.path)
+        path, qs = url.path.rstrip("/") or "/", urllib.parse.parse_qs(url.query)
+        hub, db = self.hub, self.hub.db
+        p = path.split("/")[1:]
+        if method == "GET" and path in STATIC:
+            return self.static(path)
+        if path == "/health":
+            h = hub.health()
+            return self.reply(200 if h["ok"] else 503, h)
+        # -- webhooks: no token; the signature is the authentication
+        if method == "POST" and len(p) == 3 and p[:2] == ["hooks", "jira"]:
+            raw = self.raw_body()
+            fac = db.one("SELECT * FROM factories WHERE id = %s", p[2])
+            if fac is None:
+                raise Refused(404, "no_factory", "no such factory")
+            code, out = intake.handle(db, fac, {k.lower(): v for k, v in self.headers.items()}, raw)
+            return self.reply(code, out)
+        if path == "/v1/factories" and method == "POST":
+            b = self.body()
+            return self.reply(201, {"ok": True, **hub.make_factory(b.get("name"), b.get("invite"), self.where())})
+        if not path.startswith("/v1/"):
+            raise Refused(404, "no_route", f"no route {method} {path}")
+        fac = self.factory()
+        fid = fac["id"]
+        if p == ["v1", "factory"] and method == "GET":
+            return self.reply(200, hub.factory_view(fac))
+        if p == ["v1", "factory", "jira"] and method == "PUT":
+            b = self.body()
+            j = {k: str(b[k]).strip() for k in ("site", "email", "token", "done_transition") if b.get(k)}
+            if j.get("site") and not re.match(r"^https://[a-z0-9.-]+\.atlassian\.net/?$", j["site"]):
+                raise Refused(400, "site", "the site is https://<yours>.atlassian.net")
+            who = None
+            if j:
+                if not (j.get("site") and j.get("email") and j.get("token")):
+                    raise Refused(400, "jira", "the site, the account's email and an API token, all three")
+                try:                                              # asked once, now, so a wrong token isn't found out at a merge
+                    who = jiramod.Client(j).call("GET", "/rest/api/2/myself").get("displayName")
+                except Exception as e:  # noqa: BLE001
+                    raise Refused(400, "jira", f"Jira refused that email and token ({str(e)[:120]})")
+            db.q("UPDATE factories SET jira = %s WHERE id = %s", J(j), fid)
+            return self.reply(200, {"ok": True, "as": who})
+        if p == ["v1", "repos"] and method == "POST":
+            return self.reply(201, {"ok": True, "repo": hub.make_repo(fac, self.body())})
+        if p == ["v1", "policy"] and method == "GET":
+            return self.reply(200, {"policy": fac["policy"], "version": fac["policy_version"],
+                                    "versions": db.q("SELECT version, author, at FROM policy_versions WHERE factory_id = %s ORDER BY version DESC LIMIT 50", fid)})
+        if p == ["v1", "policy"] and method == "PUT":
+            clean, problems = policymod.validate(self.body(), [r["name"] for r in db.q("SELECT name FROM repos WHERE factory_id = %s", fid)])
+            if problems:
+                return self.reply(400, {"ok": False, "error": "policy", "message": "the policy was refused", "problems": problems})
+            new = intake.set_policy(db, fid, clean, "owner")
+            return self.reply(200, {"ok": True, "version": new["policy_version"], "started": intake.reroute(db, new)})
+        if p == ["v1", "chat"] and method == "GET":
+            return self.reply(200, {"lines": hub.chat.lines(fid, self.num(qs, "after")), "busy": fid in hub.chat.busy})
+        if p == ["v1", "chat"] and method == "POST":
+            text = str(self.body().get("text") or "").strip()[:8000]
+            if not text:
+                raise Refused(400, "empty", "say something")
+            if fid in hub.chat.busy:
+                raise Refused(409, "busy", "the orchestrator is still answering")
+            return self.ndjson(lambda send: hub.chat.say(fac, text, send))
+        if p == ["v1", "issues"] and method == "GET":
+            return self.reply(200, {"issues": hub.issues(fid)})
+        if len(p) >= 3 and p[:2] == ["v1", "issues"]:
+            issue = db.one("SELECT * FROM issues WHERE factory_id = %s AND key = %s", fid, urllib.parse.unquote(p[2]))
+            if issue is None:
+                raise Refused(404, "no_issue", "no such issue")
+            if len(p) == 3 and method == "GET":
+                runs = db.q("SELECT id, attempt, state, trigger, repo, rounds, pr_number, error, cost_usd, queued_at, started_at, finished_at "
+                            "FROM runs WHERE issue_id = %s ORDER BY attempt DESC", issue["id"])
+                return self.reply(200, {"issue": issue, "runs": runs})
+            if len(p) == 4 and p[3] == "runs" and method == "POST":
+                self.took = True
+                placed = policymod.route(fac["policy"], issue)
+                if placed is None:
+                    raise Refused(409, "unrouted", "no route fits this issue; tell the orchestrator where it goes")
+                rid = intake.create_run(db, fac, issue, placed, "api")
+                if rid is None:
+                    raise Refused(409, "live", "this issue already has a run under way")
+                return self.reply(201, {"ok": True, "run": rid})
+        if len(p) >= 3 and p[:2] == ["v1", "runs"] and p[2].isdigit():
+            rid = int(p[2])
+            if len(p) == 3 and method == "GET":
+                return self.reply(200, hub.run_view(fid, rid))
+            if len(p) == 4 and p[3] == "cancel" and method == "POST":
+                self.took = True
+                hub.run_view(fid, rid)
+                got = intake.request_cancel(db, fid, run_id=rid)
+                return self.reply(202, {"ok": True, "requested": bool(got)})
+            if len(p) == 4 and p[3] == "events" and method == "GET":
+                hub.run_view(fid, rid)
+                rows = db.q("SELECT seq, at, kind, data FROM run_events WHERE run_id = %s AND seq > %s ORDER BY seq LIMIT 1000", rid, self.num(qs, "after"))
+                return self.reply(200, {"events": rows, "next": rows[-1]["seq"] if rows else self.num(qs, "after")})
+            if len(p) == 4 and p[3] == "stream" and method == "GET":
+                hub.run_view(fid, rid)
+                last = self.headers.get("last-event-id") or ""
+                return self.run_stream(rid, int(last) if last.isdigit() else self.num(qs, "after"))
+        if p == ["v1", "stream"] and method == "GET":
+            return self.board_stream(fid)
+        if p == ["v1", "deliveries"] and method == "GET":
+            return self.reply(200, {"deliveries": db.q(
+                "SELECT id, received_at, event, outcome, detail, body->'issue'->>'key' AS issue FROM deliveries WHERE factory_id = %s "
+                "ORDER BY id DESC LIMIT 50", fid)})
+        raise Refused(404, "no_route", f"no route {method} {path}")
+
+    @staticmethod
+    def num(qs, name):
+        v = (qs.get(name) or ["0"])[0]
+        return int(v) if v.isdigit() else 0
+
+    # -- streams
+    def begin_stream(self, ctype):
+        self.send_response(200)
+        self.send_header("content-type", ctype)
+        self.send_header("cache-control", "no-store")
+        self.send_header("x-accel-buffering", "no")
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def ndjson(self, fn):
+        self.begin_stream("application/x-ndjson")
+        lock, last, over = threading.Lock(), [time.time()], threading.Event()
+
+        def send(ev):
+            with lock:
+                try:
+                    self.wfile.write((dumps(ev) + "\n").encode())
+                    self.wfile.flush()
+                except OSError:
+                    pass                      # the page went away; the turn goes on and the chat keeps what it does
+                last[0] = time.time()
+
+        def beat():                           # a proxy in front (Cloudflare: 100 s) cuts a stream that says nothing
+            while not over.wait(5):
+                if time.time() - last[0] >= 20:
+                    send({"type": "ping"})
+        threading.Thread(target=beat, daemon=True).start()
+        try:
+            fn(send)
+        finally:
+            over.set()
+
+    def sse(self, event, data, eid=None):
+        self.wfile.write(((f"id: {eid}\n" if eid is not None else "") + f"event: {event}\ndata: {dumps(data)}\n\n").encode())
+
+    def run_stream(self, rid, last):
+        """The run's trace past `last`, then each new event as it is written, until the run is over and read."""
+        db, bus, key = self.hub.db, self.hub.bus, ("run", rid)
+        self.begin_stream("text/event-stream")
+        try:
+            while True:
+                seen = bus.version(key)
+                rows = db.q("SELECT seq, at, kind, data FROM run_events WHERE run_id = %s AND seq > %s ORDER BY seq LIMIT 500", rid, last)
+                for r in rows:
+                    self.sse(r["kind"], {"seq": r["seq"], "at": r["at"], **r["data"]}, r["seq"])
+                    last = r["seq"]
+                if rows:
+                    self.wfile.flush()
+                    continue
+                run = db.one("SELECT state, last_seq FROM runs WHERE id = %s", rid)
+                if run is None or (run["state"] in TERMINAL and run["last_seq"] <= last):
+                    self.sse("end", {"state": run["state"] if run else "gone"})
+                    self.wfile.flush()
+                    return
+                if bus.wait(key, seen, 15) == seen:
+                    self.wfile.write(b": tick\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def board_stream(self, fid):
+        bus, key = self.hub.bus, ("board", fid)
+        self.begin_stream("text/event-stream")
+        try:
+            self.sse("hello", {})
+            self.wfile.flush()
+            seen = bus.version(key)
+            while True:
+                now = bus.wait(key, seen, 15)
+                if now == seen:
+                    self.wfile.write(b": tick\n\n")
+                else:
+                    seen = now
+                    self.sse("board", {"type": "board"})
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def static(self, path):
+        name, ctype = STATIC[path]
+        try:
+            with open(os.path.join(WEB, name), "rb") as f:
+                data = f.read()
+        except OSError:
+            raise Refused(404, "no_file", f"no {name}")
+        self.send_response(200)
+        self.send_header("content-type", ctype)
+        self.send_header("content-length", str(len(data)))
+        self.send_header("cache-control", "no-store")
+        if name.endswith(".html"):
+            self.send_header("content-security-policy", CSP)
+            self.send_header("referrer-policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+
+def serve(cfg):
+    hub = Hub(cfg)
+    host, _, port = cfg["hub"]["listen"].rpartition(":")
+    srv = Server((host or "127.0.0.1", int(port)), Handler)
+    srv.hub = hub
+    hub.start()
+    log(f"factory hub on http://{cfg['hub']['listen']} (public {hub.public}); this hub is {hub.engine.me}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0

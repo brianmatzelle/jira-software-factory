@@ -1,0 +1,13 @@
+# The factory's own tunnel, so the shared one is never restarted for it: factory.starting.cc -> 127.0.0.1:8800.
+[Unit]
+Description=cloudflared: tunnel factory-host (factory.starting.cc -> 127.0.0.1:8800, the factory hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/cloudflared --no-autoupdate --config %h/.cloudflared/factory-host.yml tunnel run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

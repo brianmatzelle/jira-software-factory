@@ -1,0 +1,271 @@
+# Software Factory
+
+Jira tickets in, merged changes out. An approved ticket moves to *In Progress*; a programmer agent in its own VM
+does it on a branch; a reviewer agent in another VM reviews the merge request and either approves or requests
+changes; the programmer answers until the reviewer approves; the factory merges.
+
+This repository is a working answer to the design prompt, not a diagram of one. It runs on one machine
+(`factory.starting.cc`), and every claim below marked **verified** was exercised there.
+
+```
+ Jira Cloud ──webhook (HMAC)──► cloudflared tunnel ──► hub (one Python process, 127.0.0.1:8800)
+                                                        │   intake: verify, dedupe, upsert Issue, queue Run   (one transaction)
+ browser ◄── SSE, resumable by seq ────────────────────┤   scheduler: capacity, leases, adoption of orphaned runs
+                                                        │   run driver: provision → code → review → merge
+                                                        │   orchestrator chat: plain words → routing policy
+                                   ┌────────────────────┼─────────────────────────────┐
+                                   ▼                    ▼                             ▼
+                          db VM: PostgreSQL 16   git VM: Forgejo            sosad: one cloud-hypervisor microVM per agent
+                          Issues, Runs, the      the remote, merge          programmer (per ticket or per repo),
+                          trace, the queue       requests, reviews,         reviewer (per run), orchestrator (per factory).
+                                                 branch protection          No network interface: vsock only.
+```
+
+Every box in that picture is a VM declared in [`factory.yaml`](factory.yaml), made by `bin/factory up`.
+The VMs are sosa boxes: cloud-hypervisor microVMs with no NIC, reached over vsock, with the
+model key held by a relay on the host and an egress proxy that allows only the hosts a stack names.
+
+## Vocabulary
+
+| Term | Here |
+| --- | --- |
+| **Issue** | A row in `issues`: the Jira ticket as last seen, per factory. |
+| **Run** | A row in `runs`: one attempt at an Issue. An Issue has at most one Run that isn't over. |
+| **Agent Instance** | A microVM. The programmer's is per ticket or per repository, as the factory's policy says; the reviewer's is per Run. |
+| **Factory** | A tenant: its own webhook URL and secret, its own org and bot accounts on the git VM, its own routing policy. |
+
+---
+
+## 1. Receive the event
+
+**Where:** `POST /hooks/jira/{factory}` on the hub ([`factory/hub.py`](factory/hub.py), [`factory/intake.py`](factory/intake.py),
+[`factory/jira.py`](factory/jira.py)), behind a dedicated Cloudflare tunnel.
+
+- **Authenticate.** Jira Cloud signs each delivery with the webhook's secret: `X-Hub-Signature: sha256=<HMAC of the
+  raw body>`. The hub recomputes it over the bytes it received, with that factory's secret, and compares in constant
+  time. No signature, wrong secret or a changed body is a 401 and nothing is written. The factory id in the URL only
+  selects which secret; it grants nothing.
+- **Validate.** The body must be JSON under 2 MB. Only the fields the factory uses are read, by name; the payload as
+  it came is kept on the delivery row.
+- **Accept.** One transaction, no network calls: insert the delivery, upsert the Issue, and if the ticket just moved
+  to the trigger status and is approved (carries the policy's labels) and has a route, insert a `queued` Run. Then
+  200. Starting a VM, cloning and thinking all happen later, from the rows. Jira is answered in milliseconds and a
+  hub that dies right after answering has lost nothing.
+- **Repeated delivery** is harmless at two levels:
+  1. `deliveries (factory, source, dedupe_key)` is unique. The key is Jira's `X-Atlassian-Webhook-Identifier`
+     (the same on every retry), or the body's hash without it. A repeat inserts nothing and is answered 200 with
+     what the first one did.
+  2. `runs` has a partial unique index: one Run per Issue that isn't over. Two *different* deliveries that both
+     mean "start" still make one Run.
+- **Out of order.** Each event carries Jira's timestamp; one older than what the Issue already shows changes nothing.
+- **The reverse transition.** A ticket moved back to a status in the policy's `cancel_statuses` requests
+  cancellation of its Run.
+
+| If this fails | Then |
+| --- | --- |
+| Tunnel or hub is down | Jira gets no 2xx and retries. Missed beyond its retries: the ticket shows no Run; "Run again" (`POST /v1/issues/{key}/runs`) or re-transitioning starts one. |
+| Postgres is down | The handler answers 503; Jira retries. Nothing half-written: it is one transaction. |
+| Hub dies after commit, before answering | Jira retries; level 1 answers the retry from the first delivery's row. |
+
+**Verified:** a wrong secret is refused (401); the same delivery twice reports `duplicate: true` and one Run; a
+second, different delivery for the same ticket reports "already has a run under way"; a ticket with no route is
+recorded as `unrouted` and starts when a policy gives it one.
+
+## 2. API and data model
+
+**Postgres is the authority** for every Issue and Run. What a VM, the forge or Jira says is an observation the hub
+writes down. The hub holds no state it could not rebuild from the tables. **The forge is the authority for code**:
+what is on a branch, whether a merge request is open, what the reviewer's verdict on its head commit is. The hub
+reads those when it needs them, never from what an agent said it did.
+
+Tables ([`factory/db.py`](factory/db.py)):
+
+| Table | Holds | Key constraint |
+| --- | --- | --- |
+| `factories` | tenant, token hash, webhook secret, forge org and bots, policy | |
+| `policy_versions` | every policy a factory has had, and who wrote it | `(factory_id, version)` |
+| `repos` | a factory's repositories on the git VM | `(factory_id, name)` |
+| `deliveries` | every webhook that passed its signature, and what it did | `UNIQUE (factory_id, source, dedupe_key)` |
+| `issues` | the ticket as last seen | `UNIQUE (factory_id, key)`; `seen_at` guards against stale events |
+| `runs` | state, repo, branch, VMs, merge request, rounds, cancel flag, lease, cost | `UNIQUE (issue_id) WHERE state NOT IN (terminal)` |
+| `run_events` | the Run's trace, append-only | `PRIMARY KEY (run_id, seq)`, seq gapless per run |
+| `chat` | the conversation with the orchestrator | |
+
+Run states: `queued → provisioning → coding ⇄ reviewing → merging → merged`, or `failed` / `cancelled` from any.
+A state change and the trace event that records it are one transaction, fenced by the expected previous state and
+the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
+
+API (all under `Authorization: Bearer <factory token>` except the webhook and sign-up):
+
+| | |
+| --- | --- |
+| `POST /v1/factories {name, invite}` | make a factory (`invite` is the sign-up password) → `{id, token, webhook_url, webhook_secret}`; `/join` is the page for it |
+| `POST /v1/repos {name, description, demo?, import_url?}` | a repository on the git VM |
+| `GET/PUT /v1/policy` | the routing policy by hand |
+| `POST /v1/chat {text}` | talk to the orchestrator (NDJSON stream) |
+| `GET /v1/issues`, `GET /v1/issues/{key}` | Issues with their Runs |
+| `POST /v1/issues/{key}/runs` | a new Run (retry): 201, or 409 if one is under way |
+| `GET /v1/runs/{id}` | state, queue position and what it is waiting for, VM, merge request, cost |
+| `GET /v1/runs/{id}/events?after=N` | the trace, paged |
+| `GET /v1/runs/{id}/stream` | the trace, live (SSE, resumable) |
+| `POST /v1/runs/{id}/cancel` | 202: sets `cancel_requested` |
+
+**Cancellation** is a flag on the Run's row. A queued Run is cancelled at once. For a Run under way, Postgres
+`NOTIFY` tells the hub driving it, which stops the agent's turn in the VM; the driver also checks the flag before
+every step, so a missed notification only delays it. Either way the work so far is pushed to the branch first.
+
+## 3. Compute
+
+**Declared, not scripted.** [`factory.yaml`](factory.yaml) names the orchestrator, two long-lived service VMs
+(`db`, `git`), three kinds of agent VM with their sizes, and the capacity. `bin/factory up` renders the five stacks
+in [`stacks/`](stacks/), bakes an image for each (about 80 s, once), creates the service VMs, makes the database
+role and schema, and makes the hub's account on the forge. It is idempotent.
+
+**Isolation.** An Agent Instance is a cloud-hypervisor microVM with no network interface. Its only openings are
+vsock sockets to the host: turns in, the model through a relay that holds the key, and an egress proxy that allows
+only what the stack lists. For the programmer and the reviewer that list is one entry: the git VM's port. A small
+forwarder in the box ([`stacks/_common/tools/fwd`](stacks/_common/tools/fwd)) makes that `127.0.0.1:3000`. Root in the
+box gets exactly the box; the Claude key and the forge's admin token are never in it. Each factory has its own org
+and two bot accounts on the forge, so one tenant's agents cannot read another's code.
+
+**Start and stop.** The hub asks sosad for a box from the stack's baked image (a few seconds), writes the Run's
+context and the bot's credentials into it, clones the repository and checks out the Run's branch. When a Run ends
+the reviewer's VM is deleted, and the programmer's too when it was per ticket. A per-repository VM stays, keeps
+what the agent learned about the repository, and sleeps after its idle time. A sweep deletes VMs of finished Runs
+that a crashed hub left behind.
+
+**More Issues than VMs.** `capacity.runs` Runs are under way at once. The rest stay `queued` in Postgres. The
+scheduler claims the oldest queued Run whose group has nothing under way, one at a time under an advisory lock
+(`FOR UPDATE SKIP LOCKED`), whenever a slot frees. Nothing is queued in memory. `GET /v1/runs/{id}` shows a queued
+Run's position and what it is waiting for (a free slot, or the Run that has its repository's VM).
+
+**Routing and allocation, in plain words.** Each factory has an orchestrator agent in a VM of its own. The owner
+says "an agent per repo, please"; the hub writes the factory's state into the box (its repositories, the projects,
+components and labels Jira has sent, recent tickets); the agent writes a small declarative policy with a `policy`
+tool that runs the hub's own validator ([`factory/policy.py`](factory/policy.py)); when the turn ends the hub reads
+the policy back, validates it again, versions it and applies it, and queues any tickets that were waiting for a
+route. `grouping` decides allocation: `ticket` (a fresh VM per Run, in parallel), `repo` (one long-lived VM per
+repository, its tickets one after another) or `route`. **The model writes configuration; it is never asked
+anything when a ticket arrives.**
+
+**Retries and recovery.** Every step is written to be run again from the top: it looks at what is already true
+(the VM exists, the branch is pushed, the merge request is open, a verdict on this commit is in) and does the rest.
+A step that fails for a reason that may pass (a VM, the forge) is retried with backoff, `limits.step_retries`
+times. A hub renews a lease on each Run it drives; a hub that dies stops renewing, and after `limits.lease_s` any
+hub adopts the Run and runs its current step again. A new Run for the same Issue starts from the branch the last
+one pushed.
+
+| If this fails | Then |
+| --- | --- |
+| Hub process | Runs keep their rows; the restarted hub adopts them after the lease lapses. An agent's turn already under way in a VM keeps going; the adopted step sends a "you were interrupted, carry on" turn in the same conversation. |
+| An agent VM | sosad restarts it (three times in ten minutes); the step retries. The work is on the VM's disk and, after each turn, on the branch. |
+| sosad | Boxes that were up come back when it restarts; steps retry meanwhile. |
+| git VM | Steps that touch it retry; a Run fails after its retries with the forge's error, and can be run again. |
+| db VM | The hub can do nothing and says so (503). Runs resume from their rows when it is back. It is the one component with no stand-in here: see Limits. |
+| The model (key, credit) | The Run fails at once with that reason rather than waiting on a turn that cannot answer. |
+| The reviewer never approves | After `review.rounds` the Run fails and the merge request stays open for a person. |
+
+**Verified:** `bin/factory up` from nothing; a Run queued behind another on the same per-repository VM; the hub
+killed with SIGKILL while a VM was being made, the Run adopted 60 s later and continued on the VM that had been
+made; a Run failing immediately with a clear reason when there is no model key.
+
+## 4. Streaming and persistence
+
+**One path.** The hub reads an agent's turn from sosad as it happens (`facts`, `delta`, `tool`, `done`) and writes
+each event to `run_events` with the Run's next `seq`, taken from a counter on the Run's row under its lock, so the
+trace is gapless and ordered. Text arrives a few characters at a time and is written in pieces of up to 0.4 s. The
+same transaction does `NOTIFY run_events`.
+
+**Low latency, reconnect, replay.** `GET /v1/runs/{id}/stream` is the trace table read forward: it sends every
+event past the seq the client has, then waits for the notification and reads again. Each SSE event's `id` is its
+seq, and `Last-Event-ID` resumes after it. So a reconnect, a second watcher, a hub restart and opening yesterday's
+Run are the same read, with nothing lost and nothing repeated. If the listener connection is down, streams still
+wake every 15 s and read, so the cost is latency, not correctness. The web client reads the stream with `fetch`, so
+the token is a header and not in a URL.
+
+**Durable traces.** The trace is in Postgres before any client sees it. sosad also keeps each box's own transcript.
+
+**Durable workspace.** The workspace is a git branch on the git VM. After every turn the hub commits whatever is in
+the working tree and pushes it; when a Run fails or is cancelled it does so once more before the VM goes. The
+merge request, the reviewer's comments and verdicts, and the merge live on the forge.
+
+**The pull request.** The hub opens it as the factory's programmer bot once the branch has a commit, with the
+ticket and the agent's summary as its body. The reviewer comments and gives its verdict with the `mr` tool in its
+box ([`stacks/_common/tools/mr`](stacks/_common/tools/mr)), which posts to the forge as the reviewer bot. The hub
+takes the verdict from the forge, for the head commit only. The base branch is protected on the forge itself: no
+pushes, one approval required, and only the factory's own account may merge.
+
+**Verified:** replay from `Last-Event-ID` returns exactly the later events and then `end`; a direct push to `main`
+from an agent's VM is refused by the forge; a merge without an approval is refused by the forge; request-changes
+with an inline comment, then approve, then merge, through the `mr` tool and the hub's own forge client; a
+programmer's token cannot submit a verdict.
+
+**Verified with real agents** (ticket TK-10, "slugify should strip accents", on the demo repository):
+
+- The programmer read the repository, made the change with tests, and the hub opened merge request !2 (about 15 s).
+- The reviewer, in its own VM, ran the tests and **requested changes**: the branch had committed `.pyc` files.
+- The programmer was sent the review, removed them, added a `.gitignore`, and answered on the merge request.
+- That run then failed on a bug in the hub (the reviewer's working tree wasn't reset before its second checkout).
+  With the fix deployed, "Run again" made a second Run that **started from the branch the first had pushed**, the
+  reviewer approved, and the hub merged. About 40 s and $0.06 for the second Run; $0.14 for the first.
+- **From a real Jira Cloud site:** a webhook registered in Jira's settings; ticket KAN-4 created there (recorded,
+  signature accepted), the orchestrator told "make it an agent per repo, please" with five repositories (it wrote
+  one route per repository and per-repo grouping), the ticket moved to In Progress in Jira, and the run went
+  code → changes requested (tabs and newlines weren't treated as word breaks) → fix → approved → merged, $0.16.
+- The orchestrator, told "make it an agent per repo, please", read the factory's state, changed the grouping to
+  `repo`, and the hub applied it as a new policy version.
+
+---
+
+## Limits, said plainly
+
+- **One host, one hub.** The leases, the advisory-locked claim and `LISTEN/NOTIFY` are what several hubs need, and
+  were written for that, but one hub is what runs. The db VM is a single Postgres with no replica; a snapshot of its
+  disk is the backup. sosa's front door already spreads boxes over several hosts, which is how this grows past one
+  machine for 300 engineers.
+- **No nested virtualization here.** This host's CPU cannot nest, so the VMs are siblings under one sosad and the
+  hub is a host process. On a host that can (sosa's EC2 layout), the same `factory.yaml` describes an orchestrator
+  VM with the others inside it.
+- **Jira is connected by pasting a URL and a secret** into Jira's webhook settings. A one-click install is an
+  Atlassian OAuth app, which is not written. Writing back to tickets (a comment, a transition) is on when a factory
+  gives an API token in the page (checked against Jira when saved), and is otherwise skipped. Exercised against a
+  real site for the comment; the transition has not been.
+- **The hub polls the forge** after each step instead of taking its webhooks, so a person's review on a merge
+  request is not yet an input to a Run.
+- **Secrets at rest** (webhook secrets, the forge bots' tokens, a Jira API token) are plain columns in the db VM.
+- **Agents have no package registry.** The programmer's egress is the git VM only; a repository whose build fetches
+  dependencies needs its registry named in the stack.
+- **Sign-up is behind one shared password** (`/join`), since every factory spends the host's model key. There are
+  no per-person accounts: a factory's key is its only credential, shown once.
+
+## Run it
+
+```sh
+deploy/setup.sh                 # once: the factory's sosa home, the hub's venv, the user units
+# put a Claude API key in ~/.sosa-factory/anthropic-key (mode 600); systemctl --user restart sosad-factory
+bin/factory up                  # stacks, images, the db and git VMs, the schema, the invite code
+systemctl --user enable --now factory-hub cloudflared-factory
+```
+
+Then give someone `/join` and the password (`bin/factory invite`, or `bin/factory invite --set ...`): they name a
+factory and get its key, and its orchestrator VM is made at once. In the factory: add a repository, paste the webhook URL and secret into
+Jira (Settings → System → WebHooks, issue created and updated), and tell the orchestrator how to route.
+
+Without a Jira site, `bin/factory emit URL SECRET KEY --summary ... [--twice]` sends a webhook shaped and signed as
+Jira Cloud's.
+
+```sh
+python3 -m unittest discover -s tests -v      # the signature, the payload, the policy
+```
+
+## Layout
+
+```
+factory.yaml            the topology
+factory/                the hub: hub.py (HTTP), intake.py, engine.py (scheduler and steps), chat.py (orchestrator),
+                        policy.py, db.py, forge.py, jira.py, sosa.py, up.py, cli.py
+stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator
+web/                    the page: connect Jira, repositories, the orchestrator, tickets, a Run live
+units/, deploy/         systemd user units and the one-time setup
+demo/seed/              a small repository for a demo factory
+```

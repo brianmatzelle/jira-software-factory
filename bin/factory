@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# factory: the command for this repo.   factory up | status | serve | invite | emit ...   (factory help)
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PY=${FACTORY_PYTHON:-$HOME/.factory/venv/bin/python}
+[ -x "$PY" ] || { echo "factory: no Python at $PY (deploy/setup.sh makes the venv)" >&2; exit 1; }
+cd "$REPO" && exec "$PY" -m factory.cli "$@"

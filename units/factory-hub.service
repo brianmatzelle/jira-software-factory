@@ -1,0 +1,13 @@
+# The hub: webhooks in, runs driven, progress streamed. 127.0.0.1:8800; the tunnel is in front.
+[Unit]
+Description=factory hub: Jira tickets to merged changes (factory serve)
+After=sosad-factory.service
+Wants=sosad-factory.service
+
+[Service]
+ExecStart=@REPO@/bin/factory serve
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

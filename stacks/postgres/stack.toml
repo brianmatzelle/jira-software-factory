@@ -1,0 +1,23 @@
+name = "fac-postgres"
+description = "the factory's database VM: PostgreSQL 16, reached only through the box's one port"
+
+[box]
+mem = "2G"
+cpus = 2
+disk = "20G"
+
+[agent]                # a service VM: nobody sends it turns. The agent is here because every box has one.
+user = "sosa"
+sudo = false
+cwd = "/srv/app"
+max_turns = 5
+
+[app]                  # the keeper runs Postgres; the stable port 5432 is the hub's way in (a host preview port)
+dir = "/srv/app"
+run = "tools/run"
+health = "tools/health"
+ports = [5432]
+ready_s = 60
+
+[egress]
+allow = []

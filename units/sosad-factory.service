@@ -1,0 +1,15 @@
+# The factory's own sosa daemon: its VMs, its relay (the Claude key in ~/.sosa-factory/anthropic-key), its spend.
+# Preview ports from 18400, so they never meet the other sosa homes' on this host.
+[Unit]
+Description=sosad (factory): the software factory's VMs, home ~/.sosa-factory
+
+[Service]
+Environment=SOSA_HOME=%h/.sosa-factory
+Environment=SOSA_PREVIEW_BASE=18400
+ExecStart=/usr/bin/python3 -I @SOSA@/sosa/daemon.py --home %h/.sosa-factory
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=300
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,104 @@
+"""The parts with no VM and no database under them: the webhook's signature and shape, and the routing policy.
+
+    python3 -m unittest discover -s tests -v
+"""
+import hashlib
+import hmac
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "factory"))
+import jira  # noqa: E402
+import policy  # noqa: E402
+
+
+class Signature(unittest.TestCase):
+    def sig(self, secret, raw):
+        return "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+
+    def test_good(self):
+        self.assertTrue(jira.verify("s3cret", b'{"a":1}', self.sig("s3cret", b'{"a":1}')))
+
+    def test_wrong_secret_body_or_shape(self):
+        raw = b'{"a":1}'
+        self.assertFalse(jira.verify("other", raw, self.sig("s3cret", raw)))
+        self.assertFalse(jira.verify("s3cret", b'{"a":2}', self.sig("s3cret", raw)))
+        for bad in (None, "", "sha256", "sha1=" + "0" * 40, "sha256=zz"):
+            self.assertFalse(jira.verify("s3cret", raw, bad))
+
+    def test_dedupe_key_is_jiras_id_else_the_bytes(self):
+        self.assertEqual(jira.dedupe_key({"x-atlassian-webhook-identifier": "abc"}, b"x"), "abc")
+        self.assertEqual(jira.dedupe_key({}, b"x"), jira.dedupe_key({}, b"x"))
+        self.assertNotEqual(jira.dedupe_key({}, b"x"), jira.dedupe_key({}, b"y"))
+
+
+class Parse(unittest.TestCase):
+    def test_emitted_payload_round_trips(self):
+        p = jira.payload_for("PAY-7", "In Progress", "To Do", "Refunds fail", "Fix it", labels=["factory"], components=["api"])
+        ev = jira.parse(json.loads(json.dumps(p)))
+        self.assertEqual((ev["issue"]["key"], ev["issue"]["project"], ev["status_to"], ev["status_from"]), ("PAY-7", "PAY", "In Progress", "To Do"))
+        self.assertEqual((ev["issue"]["labels"], ev["issue"]["components"], ev["issue"]["status"]), (["factory"], ["api"], "In Progress"))
+        self.assertTrue(ev["issue"]["url"].endswith("/browse/PAY-7"))
+
+    def test_no_issue(self):
+        self.assertIsNone(jira.parse({"webhookEvent": "project_created"}))
+        self.assertIsNone(jira.parse([]))
+
+    def test_description_as_a_document(self):
+        adf = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}]},
+                                          {"type": "paragraph", "content": [{"type": "text", "text": "two"}]}]}
+        ev = jira.parse({"issue": {"key": "A-1", "fields": {"description": adf}}})
+        self.assertEqual(ev["issue"]["description"], "one\ntwo")
+
+
+class Policy(unittest.TestCase):
+    REPOS = ["payments-api", "web"]
+    P = {"trigger": {"status": "In Progress", "labels": ["factory"]}, "grouping": "repo",
+         "routes": [{"name": "payments", "match": {"projects": ["PAY"], "components": ["api"]}, "repo": "payments-api"},
+                    {"name": "web", "match": {"labels": ["frontend"]}, "repo": "web", "grouping": "ticket"}]}
+
+    def issue(self, **kw):
+        return {"key": "PAY-1", "project": "PAY", "type": "Bug", "summary": "s", "labels": ["factory"], "components": ["api"],
+                "status": "In Progress", **kw}
+
+    def test_valid_and_normalized(self):
+        clean, problems = policy.validate(self.P, self.REPOS)
+        self.assertEqual(problems, [])
+        self.assertEqual(clean["review"], {"rounds": 3})
+        self.assertEqual(policy.validate(clean, self.REPOS), (clean, []))      # a fixed point: what is stored validates to itself
+
+    def test_refusals(self):
+        for bad, needle in (({"grouping": "herd"}, "grouping"), ({"routes": [{"name": "a", "repo": "nope"}]}, "no repository"),
+                            ({"surprise": 1}, "unknown keys"), ({"default_repo": "nope"}, "default_repo"),
+                            ({"review": {"rounds": 0}}, "rounds"), ({"routes": [{"name": "a", "repo": "web", "match": {"summary": "("}}]}, "regular"),
+                            ({"routes": [{"name": "a", "repo": "web"}, {"name": "a", "repo": "web"}]}, "two routes")):
+            _, problems = policy.validate(bad, self.REPOS)
+            self.assertTrue(any(needle in p for p in problems), (bad, problems))
+        self.assertEqual(policy.validate("x", self.REPOS)[0], None)
+
+    def test_first_route_that_fits_wins(self):
+        p, _ = policy.validate(self.P, self.REPOS)
+        self.assertEqual(policy.route(p, self.issue()), {"repo": "payments-api", "route": "payments", "grouping": "repo"})
+        self.assertEqual(policy.route(p, self.issue(components=["db"], labels=["Frontend"]))["repo"], "web")      # case is ignored
+        self.assertIsNone(policy.route(p, self.issue(project="OPS", components=[])))
+        p["default_repo"] = "web"
+        self.assertEqual(policy.route(p, self.issue(project="OPS", components=[]))["repo"], "web")
+
+    def test_trigger_needs_the_status_and_every_label(self):
+        p, _ = policy.validate(self.P, self.REPOS)
+        self.assertTrue(policy.triggers(p, self.issue(status="in progress")))
+        self.assertFalse(policy.triggers(p, self.issue(status="To Do")))
+        self.assertFalse(policy.triggers(p, self.issue(labels=[])))
+
+    def test_grouping_decides_who_shares_a_vm(self):
+        repo = {"repo": "web", "route": "web", "grouping": "repo"}
+        self.assertEqual(policy.group_key(repo, "A-1", 1), policy.group_key(repo, "A-2", 1))
+        ticket = {**repo, "grouping": "ticket"}
+        self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-2", 1))
+        self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-1", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

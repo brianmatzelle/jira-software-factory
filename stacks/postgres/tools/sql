@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# sql: psql as the superuser over the local socket, whatever port the live instance is on.
+#   sql -c 'select 1'      or a script on stdin
+P=$(ls -a /srv/pgrun | sed -n 's/^\.s\.PGSQL\.\([0-9]*\)$/\1/p' | head -1)
+[ -n "$P" ] || { echo "sql: Postgres isn't running (app status)" >&2; exit 1; }
+exec psql -X -q -v ON_ERROR_STOP=1 -h /srv/pgrun -p "$P" -U postgres "$@"

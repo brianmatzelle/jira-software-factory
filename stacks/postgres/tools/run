@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# The keeper's `run`: Postgres in the foreground on $PORT (the stable port 5432 is the keeper's proxy to it).
+exec /usr/lib/postgresql/16/bin/postgres -D /srv/pgdata -p "$PORT"

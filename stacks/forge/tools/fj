@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# fj: Forgejo's own admin command with this box's settings.   fj admin user list
+exec forgejo --config /srv/forge/app.ini --work-path /srv/forge "$@"

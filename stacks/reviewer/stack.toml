@@ -1,0 +1,24 @@
+name = "fac-reviewer"
+description = "a reviewer: reads one merge request, comments on it, and approves or requests changes"
+
+[box]
+mem = "2G"
+cpus = 2
+disk = "12G"
+
+[agent]
+user = "sosa"
+sudo = false           # it reads and runs; it has no call to change the machine
+cwd = "/srv/work"
+model = "claude-sonnet-5-5"
+max_turns = 80
+timeout_s = 1800
+memory = false
+max_budget_usd = 5
+
+[egress]               # the git VM and nothing else. A repository whose build fetches packages needs its
+allow = ["@FORGE_UPSTREAM@"]   # registry named here.
+
+[env]
+FORGE_UPSTREAM = "@FORGE_UPSTREAM@"
+FORGE_URL = "http://127.0.0.1:3000"
