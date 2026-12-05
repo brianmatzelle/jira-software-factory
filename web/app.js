@@ -125,10 +125,24 @@ async function loadChat() {
   const d = await api('GET', '/v1/chat'); const box = $('chat'); box.replaceChildren(...d.lines.map(chatLine)); box.scrollTop = box.scrollHeight;
   $('chat-send').disabled = d.busy;
 }
+// the box is as tall as its text, up to the stylesheet's max-height; past that it scrolls
+function growChat() {
+  const t = $('chat-text'); t.style.height = 'auto';
+  const h = t.scrollHeight + t.offsetHeight - t.clientHeight; if (!t.scrollHeight) return;
+  t.style.height = h + 'px'; t.style.overflowY = h > parseFloat(getComputedStyle(t).maxHeight) ? 'auto' : 'hidden';
+}
+$('chat-text').addEventListener('input', growChat);
+window.addEventListener('resize', growChat);
+// Enter sends, as it did in the one-line box; Shift+Enter is a new line
+$('chat-text').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  if (!$('chat-send').disabled) $('chat-form').requestSubmit();
+});
 $('chat-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('chat-text').value.trim(); if (!text) return;
-  $('chat-text').value = ''; $('chat-send').disabled = true;
+  $('chat-text').value = ''; growChat(); $('chat-send').disabled = true;
   const box = $('chat'); let live = null;
   const say = (node) => { box.append(node); box.scrollTop = box.scrollHeight; };
   try {
