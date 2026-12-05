@@ -106,6 +106,22 @@ class Policy(unittest.TestCase):
         self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-1", 2))
 
 
+class Transition(unittest.TestCase):
+    TS = [{"id": "11", "name": "Start", "to": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}},
+          {"id": "21", "name": "Reject", "to": {"name": "Won't do", "statusCategory": {"key": "done"}}},
+          {"id": "31", "name": "Finish", "to": {"name": "Done", "statusCategory": {"key": "done"}}}]
+
+    def test_named_by_status_or_by_transition(self):
+        self.assertEqual(jira.pick_transition(self.TS, "done")["id"], "31")
+        self.assertEqual(jira.pick_transition(self.TS, "Reject")["id"], "21")
+        self.assertIsNone(jira.pick_transition(self.TS, "Shipped"))
+
+    def test_unnamed_goes_to_the_done_status(self):
+        self.assertEqual(jira.pick_transition(self.TS)["id"], "31")
+        self.assertEqual(jira.pick_transition(self.TS[:2])["id"], "21")
+        self.assertIsNone(jira.pick_transition(self.TS[:1]))
+
+
 @unittest.skipIf(apps is None, "PyYAML isn't installed here")
 class Apps(unittest.TestCase):
     def test_an_address_is_one_label_and_unique_per_repository(self):

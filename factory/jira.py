@@ -95,11 +95,25 @@ class Client:
     def comment(self, key, text):
         return self.call("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
 
-    def transition(self, key, name):
-        for t in self.call("GET", f"/rest/api/2/issue/{key}/transitions").get("transitions") or []:
-            if (t.get("name") or "").lower() == name.lower() or ((t.get("to") or {}).get("name") or "").lower() == name.lower():
-                return self.call("POST", f"/rest/api/2/issue/{key}/transitions", {"transition": {"id": t["id"]}})
-        return None
+    def transition(self, key, name=None):
+        """Move the ticket to the status (or by the transition) called `name`; with no name, to whichever status
+        the site counts as done. -> the status it went to, or None when the workflow offers no such move from here."""
+        ts = self.call("GET", f"/rest/api/2/issue/{key}/transitions").get("transitions") or []
+        t = pick_transition(ts, name)
+        if t is None:
+            return None
+        self.call("POST", f"/rest/api/2/issue/{key}/transitions", {"transition": {"id": t["id"]}})
+        return (t.get("to") or {}).get("name") or t.get("name")
+
+
+def pick_transition(ts, name=None):
+    to = lambda t: t.get("to") or {}  # noqa: E731
+    if name:
+        want = name.strip().lower()
+        return next((t for t in ts if want in ((t.get("name") or "").lower(), (to(t).get("name") or "").lower())), None)
+    done = [t for t in ts if (to(t).get("statusCategory") or {}).get("key") == "done"]
+    # a workflow can have several done statuses (Done, Won't do, ...): the one named Done when there is one
+    return next((t for t in done if (to(t).get("name") or "").lower() == "done"), done[0] if done else None)
 
 
 # -- the emitter: a webhook shaped and signed as Jira Cloud's, for tests and for a demo without a Jira site

@@ -246,8 +246,10 @@ class Engine:
                 app = self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s AND live_sha IS NOT NULL", run["factory_id"], run["repo"])
                 c.comment(run["issue_key"], f"The factory merged this: {mr}, after {run['rounds']} round(s) of requested changes."
                           + (f" The app is at https://{app['host']}" if app else "") + f" Trace: {where}")
-                if (run["f_jira"] or {}).get("done_transition"):
-                    c.transition(run["issue_key"], run["f_jira"]["done_transition"])
+                want = (run["f_jira"] or {}).get("done_transition")
+                went = c.transition(run["issue_key"], want)
+                self.db.emit(run["id"], "status", {"text": f"{run['issue_key']} is now {went} in Jira" if went else
+                             f"Jira has no move to {want or 'a done status'} from where {run['issue_key']} is; it was left there"})
             else:
                 c.comment(run["issue_key"], f"The factory's run ended {run['state']}"
                           + (f": {run['error']}" if run["error"] else ".") + (f" The work is in {mr}." if mr else "") + f" Trace: {where}")

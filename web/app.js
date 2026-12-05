@@ -92,7 +92,7 @@ function renderFactory() {
   $('git-box').classList.toggle('hidden', !g);
   if (g) { $('git-url').textContent = g.url; $('git-url').href = g.url; $('git-user').textContent = g.user; $('git-pass').textContent = g.password; }
   const j = factory.jira || {};
-  $('jira-state').textContent = j.connected ? `on, as ${j.email}` + (j.done_transition ? `, merged tickets go to ${j.done_transition}` : '') : 'off';
+  $('jira-state').textContent = j.connected ? `on, as ${j.email}` + `, merged tickets go to ${j.done_transition || 'done'}` : 'off';
   if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
   $('policy').textContent = JSON.stringify(factory.policy, null, 2); $('policy-version').textContent = factory.policy_version;
 }
