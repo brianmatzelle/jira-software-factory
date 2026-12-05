@@ -197,7 +197,16 @@ class Hub:
                     self.db.q("UPDATE factories SET forge = %s WHERE id = %s", J(fg), fid)
                 except forgemod.ForgeError as e:
                     log(f"factory {fid}: no viewer account ({e})")
-            if fg.get("view"):
+            v = fg.get("view")
+            if v:                                 # a person may rename the account on the forge: its id says who it is now
+                try:
+                    u = self.forge.account(uid=v["id"]) if v.get("id") else self.forge.account(name=v["user"])
+                    if u and (u["id"], u["login"]) != (v.get("id"), v["user"]):
+                        v["id"], v["user"] = u["id"], u["login"]
+                        self.db.q("UPDATE factories SET forge = %s WHERE id = %s", J(fg), fid)
+                except forgemod.ForgeError as e:
+                    log(f"factory {fid}: couldn't check the viewer account's name ({e})")
+            if v:
                 git = {"url": f"{self.git_public}/{fg['org']}", "user": fg["view"]["user"], "password": fg["view"]["password"]}
         return {"id": fid, "git": git, "git_url": self.git_public, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
                 "repos": self.db.q(

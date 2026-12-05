@@ -86,6 +86,21 @@ class Forge:
         self.call("PUT", f"/teams/{team['id']}/members/{name}")
         return pw
 
+    def account(self, name=None, uid=None):
+        """An account as it is now -> {"id", "login"}, or None when there is none. By id it is found whatever a person
+        has renamed it to; by name the forge follows the redirect a rename leaves behind (which doesn't last forever)."""
+        try:
+            if uid:
+                got = self.call("GET", f"/users/search?uid={int(uid)}").get("data") or []
+                u = next((x for x in got if x.get("id") == int(uid)), None)
+            else:
+                u = self.call("GET", f"/users/{urllib.parse.quote(name)}")
+        except ForgeError as e:
+            if e.status != 404:
+                raise
+            u = None
+        return {"id": u["id"], "login": u["login"]} if u else None
+
     def make_repo(self, org, name, description="", writers=()):
         r = self.call("POST", f"/orgs/{org}/repos", {"name": name, "description": description, "private": True,
                                                     "auto_init": True, "default_branch": "main"})

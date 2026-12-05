@@ -122,6 +122,31 @@ class Transition(unittest.TestCase):
         self.assertIsNone(jira.pick_transition(self.TS[:1]))
 
 
+class Account(unittest.TestCase):
+    """A renamed forge account is still found: by its id, or by the old name's redirect."""
+
+    def forge(self, answers):
+        from factory import forge as forgemod
+        f = forgemod.Forge("http://forge.invalid", "t")
+        def call(method, path, *a, **k):
+            got = answers.get(path)
+            if got is None:
+                raise forgemod.ForgeError(404, "not found")
+            return got
+        f.call = call
+        return f
+
+    def test_by_id(self):
+        f = self.forge({"/users/search?uid=11": {"data": [{"id": 11, "login": "cowboy"}]}, "/users/search?uid=12": {"data": []}})
+        self.assertEqual(f.account(uid=11), {"id": 11, "login": "cowboy"})
+        self.assertIsNone(f.account(uid=12))
+
+    def test_by_name(self):
+        f = self.forge({"/users/f1-view": {"id": 11, "login": "cowboy"}})
+        self.assertEqual(f.account(name="f1-view"), {"id": 11, "login": "cowboy"})
+        self.assertIsNone(f.account(name="gone"))
+
+
 @unittest.skipIf(apps is None, "PyYAML isn't installed here")
 class Apps(unittest.TestCase):
     def test_an_address_is_one_label_and_unique_per_repository(self):
