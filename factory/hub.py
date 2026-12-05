@@ -129,13 +129,14 @@ class Hub:
         threading.Thread(target=self.listen_forever, daemon=True, name="listen").start()
         self.engine.start()
         self.apps.start()
+        self.chat.start()
 
     def listen_forever(self):
         """One connection that only listens. What it hears wakes streams, the scheduler, and a run being cancelled."""
         while True:
             try:
                 with psycopg.connect(self.dsn, autocommit=True) as c:
-                    for ch in ("run_events", "board", "run_ctl", "queue", "apps"):
+                    for ch in ("run_events", "board", "run_ctl", "queue", "apps", "dispatch"):
                         c.execute(f"LISTEN {ch}")
                     log("listening to Postgres")
                     for n in c.notifies():
@@ -149,6 +150,8 @@ class Hub:
                             self.engine.poke()
                         elif n.channel == "apps":
                             self.apps.poke()
+                        elif n.channel == "dispatch":
+                            self.chat.poke()
             except Exception as e:  # noqa: BLE001
                 log(f"listen: {type(e).__name__}: {e}; again in 2 s")
                 time.sleep(2)
@@ -268,7 +271,7 @@ class Hub:
     # -- reads
     def issues(self, fid):
         return self.db.q(
-            "SELECT i.key, i.summary, i.project, i.type, i.status, i.labels, i.components, i.url, i.updated_at, "
+            "SELECT i.key, i.summary, i.project, i.type, i.status, i.labels, i.components, i.url, i.updated_at, i.dispatch, i.dispatch_note, "
             "r.id AS run, r.state, r.attempt, r.repo, r.rounds, r.pr_number, r.error, r.cost_usd, r.queued_at, r.finished_at "
             "FROM issues i LEFT JOIN LATERAL (SELECT * FROM runs WHERE issue_id = i.id ORDER BY attempt DESC LIMIT 1) r ON true "
             "WHERE i.factory_id = %s ORDER BY COALESCE(r.queued_at, i.updated_at) DESC LIMIT 300", fid)
@@ -556,8 +559,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(p) == 4 and p[3] == "runs" and method == "POST":
                 self.took = True
                 placed = policymod.route(fac["policy"], issue)
-                if placed is None:
-                    raise Refused(409, "unrouted", "no route fits this issue; tell the orchestrator where it goes")
+                if placed is None:                # no route fits: the orchestrator is asked, and its answer starts the run
+                    if not intake.want_dispatch(db, issue["id"]):
+                        raise Refused(409, "live", "this issue already has a run under way")
+                    return self.reply(202, {"ok": True, "run": None, "asked": "orchestrator"})
                 rid = intake.create_run(db, fac, issue, placed, "api")
                 if rid is None:
                     raise Refused(409, "live", "this issue already has a run under way")

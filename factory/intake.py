@@ -1,7 +1,7 @@
 """intake.py: a webhook becomes rows. Everything here is one transaction and no network.
 
 The webhook handler does three things and nothing slow: check the signature, write down the delivery, and decide
-what it means for the Issue and its Run. Starting a VM, cloning, thinking: all of that happens later, from the
+what it means for the Issue and its Run (a ticket no route fits is marked for the orchestrator, who is asked later). Starting a VM, cloning, thinking: all of that happens later, from the
 rows, by the scheduler. So the answer to Jira takes milliseconds, and a hub that dies right after answering has
 lost nothing: the run is a `queued` row.
 
@@ -66,7 +66,9 @@ def apply(db, fac, ev):
     if moved_to and policymod.triggers(pol, row):
         placed = policymod.route(pol, row)
         if placed is None:
-            return "unrouted", "no route fits this ticket and there is no default repository", {"issue": i["key"]}
+            if not want_dispatch(db, row["id"]):
+                return "recorded", "this issue already has a run under way", {"issue": i["key"]}
+            return "unrouted", "no route fits this ticket; the orchestrator is asked where it goes", {"issue": i["key"]}
         rid = create_run(db, fac, row, placed, "jira")
         if rid is None:
             return "recorded", "this issue already has a run under way", {"issue": i["key"]}
@@ -89,6 +91,7 @@ def create_run(db, fac, issue, placed, trigger):
             policymod.group_key(placed, issue["key"], attempt), branch_for(issue["key"]))
         if row is None:
             return None
+        db.q("UPDATE issues SET dispatch = 'assigned', dispatch_at = now() WHERE id = %s AND dispatch IS NOT NULL", issue["id"])
         db.emit(row["id"], "state", {"state": "queued", "repo": placed["repo"], "route": placed.get("route"),
                                      "grouping": placed["grouping"], "trigger": trigger})
         db.q("SELECT pg_notify('queue', '')")
@@ -112,12 +115,39 @@ def request_cancel(db, factory_id, run_id=None, issue_id=None, why="asked throug
     return run["id"]
 
 
+def want_dispatch(db, issue_id):
+    """This ticket is the orchestrator's to place: a row says so, and whichever hub hears it asks (chat.py). Not
+    while it has a run that isn't over. -> whether it is now waiting to be asked."""
+    row = db.one("UPDATE issues i SET dispatch = 'wanted', dispatch_note = NULL, dispatch_at = NULL WHERE i.id = %s "
+                 "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id AND r.state <> ALL(%s)) RETURNING i.factory_id",
+                 issue_id, list(TERMINAL))
+    if row is None:
+        return False
+    db.q("SELECT pg_notify('dispatch', %s)", row["factory_id"])
+    return True
+
+
+def waiting(db, fac, held=False):
+    """The tickets of this factory the orchestrator should be asked about now: in the trigger status and approved,
+    no route fits, no run under way, and either marked (wanted; or asking for so long that the hub asking is gone;
+    after a failed try, not for two minutes) or from before there was a mark and never run. With `held`, also
+    every ticket it has yet to place, whatever the mark: what its owner may tell it about."""
+    rows = db.q("SELECT i.* FROM issues i WHERE i.factory_id = %s AND ("
+                "(i.dispatch = 'wanted' AND (i.dispatch_at IS NULL OR i.dispatch_at < now() - interval '2 minutes')) "
+                "OR (i.dispatch = 'asking' AND i.dispatch_at < now() - interval '15 minutes') "
+                "OR (%s AND i.dispatch IN ('wanted', 'asking', 'held')) "
+                "OR (i.dispatch IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id))) "
+                "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id AND r.state <> ALL(%s)) ORDER BY i.id",
+                fac["id"], bool(held), list(TERMINAL))
+    return [i for i in rows if policymod.triggers(fac["policy"], i) and policymod.route(fac["policy"], i) is None]
+
+
 def reroute(db, fac):
-    """After a policy change: tickets that are waiting (in the trigger status, approved, never run) and now have
-    somewhere to go are queued. -> the run ids."""
+    """After a policy change: tickets that are waiting (in the trigger status, approved, and never run or left
+    with the orchestrator) and now have somewhere to go are queued. -> the run ids."""
     made = []
-    for issue in db.q("SELECT i.* FROM issues i WHERE i.factory_id = %s AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id) "
-                      "ORDER BY i.id", fac["id"]):
+    for issue in db.q("SELECT i.* FROM issues i WHERE i.factory_id = %s AND (i.dispatch IN ('wanted', 'asking', 'held') "
+                      "OR NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id)) ORDER BY i.id", fac["id"]):
         if policymod.triggers(fac["policy"], issue):
             placed = policymod.route(fac["policy"], issue)
             if placed:

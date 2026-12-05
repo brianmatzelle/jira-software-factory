@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
   source      text NOT NULL,
   dedupe_key  text NOT NULL,
   event       text,
-  outcome     text NOT NULL,                    -- run_created | cancel_requested | recorded | unrouted | ignored
+  outcome     text NOT NULL,                    -- run_created | cancel_requested | recorded | unrouted (the orchestrator is asked) | ignored
   detail      text,
   body        jsonb,
   received_at timestamptz NOT NULL DEFAULT now(),
@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS runs (
   issue_id         bigint REFERENCES issues ON DELETE CASCADE,
   attempt          int  NOT NULL,
   state            text NOT NULL DEFAULT 'queued',   -- queued | provisioning | coding | reviewing | merging | merged | failed | cancelled
-  trigger          text NOT NULL,                    -- jira | api | reroute
+  trigger          text NOT NULL,                    -- jira | api | reroute | orchestrator (it assigned the ticket)
   repo             text NOT NULL,
   route            text,
   group_key        text NOT NULL,                    -- runs with the same key share a programmer VM, one at a time
@@ -147,6 +147,11 @@ CREATE TABLE IF NOT EXISTS chat (
   body       jsonb NOT NULL,
   PRIMARY KEY (factory_id, seq)
 );
+-- A ticket no route fits is the orchestrator's to place (chat.py, `dispatch`). wanted: it is to be asked; asking: a
+-- hub is asking now; assigned: it named a repository and a run was made; held: it could not, dispatch_note says why.
+ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch      text;
+ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch_note text;
+ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch_at   timestamptz;
 """
 
 

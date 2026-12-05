@@ -98,12 +98,79 @@ class Policy(unittest.TestCase):
         self.assertFalse(policy.triggers(p, self.issue(status="To Do")))
         self.assertFalse(policy.triggers(p, self.issue(labels=[])))
 
+    def test_a_programmer_per_repository_unless_told_otherwise(self):
+        clean, problems = policy.validate({}, self.REPOS)
+        self.assertEqual((problems, clean["grouping"], policy.DEFAULT["grouping"]), ([], "repo", "repo"))
+        # a ticket the orchestrator placed by hand: no route, the policy's grouping, so the repository's own VM
+        placed = policy.assigned(clean, "web")
+        self.assertEqual(placed, {"repo": "web", "route": None, "grouping": "repo"})
+        self.assertEqual(policy.group_key(placed, "A-1", 1), policy.group_key(policy.assigned(clean, "web"), "A-2", 1))
+        self.assertNotEqual(policy.group_key(placed, "A-1", 1), policy.group_key(policy.assigned(clean, "payments-api"), "A-1", 1))
+        by_route = policy.assigned({**clean, "grouping": "route"}, "web")     # no route to share: a VM of its own
+        self.assertEqual(policy.group_key(by_route, "A-1", 1), "ticket:A-1:1")
+
     def test_grouping_decides_who_shares_a_vm(self):
         repo = {"repo": "web", "route": "web", "grouping": "repo"}
         self.assertEqual(policy.group_key(repo, "A-1", 1), policy.group_key(repo, "A-2", 1))
         ticket = {**repo, "grouping": "ticket"}
         self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-2", 1))
         self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-1", 2))
+
+
+class Placing(unittest.TestCase):
+    """The orchestrator's own tool, as it runs in its VM: a waiting ticket is sent to a repository or set aside."""
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        sys.modules["policylib"] = policy                      # in the VM the stack ships policy.py under this name
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stacks", "orchestrator", "tools", "policy")
+        loader = importlib.machinery.SourceFileLoader("policy_tool", path)
+        self.tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("policy_tool", loader))
+        loader.exec_module(self.tool)
+        self.tool.STATE, self.tool.POLICY, self.tool.ASKED = (os.path.join(self.dir, n) for n in ("state.json", "policy.json", "requests.json"))
+        with open(self.tool.STATE, "w") as f:
+            json.dump({"repos": [{"name": "demo-notes"}, {"name": "demo-tasks"}], "templates": [{"name": "python-web"}],
+                       "waiting_for_you": [{"key": "KAN-7", "summary": "notes #1: add a note"}, {"key": "KAN-8", "summary": "?"}]}, f)
+
+    def run_tool(self, *argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                self.tool.place(argv[0], list(argv[1:])) if argv[0] in ("assign", "hold") else self.tool.new_repo(list(argv[1:]))
+        except SystemExit as e:
+            return str(e.code)
+        return out.getvalue()
+
+    def asked(self):
+        if not os.path.exists(self.tool.ASKED):
+            return []
+        with open(self.tool.ASKED) as f:
+            return json.load(f)
+
+    def test_assign_and_hold(self):
+        self.assertIn("goes to demo-notes", self.run_tool("assign", "kan-7", "demo-notes", "--why", "its title says notes"))
+        self.assertEqual(self.asked(), [{"assign": "KAN-7", "repo": "demo-notes", "why": "its title says notes"}])
+        self.assertIn("set aside", self.run_tool("hold", "KAN-8", "--why", "no repository is about this"))
+        self.run_tool("assign", "KAN-7", "demo-tasks")          # said again: the last word counts, once
+        self.assertEqual(self.asked(), [{"hold": "KAN-8", "why": "no repository is about this"},
+                                        {"assign": "KAN-7", "repo": "demo-tasks", "why": ""}])
+
+    def test_refusals(self):
+        self.assertIn("isn't waiting", self.run_tool("assign", "KAN-99", "demo-notes"))
+        self.assertIn("no repository named", self.run_tool("assign", "KAN-7", "nope"))
+        self.assertIn("say why", self.run_tool("hold", "KAN-7"))
+        self.assertEqual(self.asked(), [])
+
+    def test_a_new_repository_in_the_same_turn(self):
+        self.run_tool("assign", "KAN-7", "demo-notes")
+        self.assertIn("asked for", self.run_tool("new-repo", "demo-weather", "--template", "python-web"))
+        self.assertIn("goes to demo-weather", self.run_tool("assign", "KAN-8", "demo-weather"))
+        self.assertEqual([r.get("name") or r.get("assign") for r in self.asked()], ["KAN-7", "demo-weather", "KAN-8"])
 
 
 class Transition(unittest.TestCase):

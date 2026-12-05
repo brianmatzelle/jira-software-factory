@@ -48,8 +48,8 @@ model key held by a relay on the host and an egress proxy that allows only the h
 - **Validate.** The body must be JSON under 2 MB. Only the fields the factory uses are read, by name; the payload as
   it came is kept on the delivery row.
 - **Accept.** One transaction, no network calls: insert the delivery, upsert the Issue, and if the ticket just moved
-  to the trigger status and is approved (carries the policy's labels) and has a route, insert a `queued` Run. Then
-  200. Starting a VM, cloning and thinking all happen later, from the rows. Jira is answered in milliseconds and a
+  to the trigger status and is approved (carries the policy's labels), insert a `queued` Run when a route fits it,
+  or mark it for the orchestrator to place when none does. Then 200. Starting a VM, cloning and thinking all happen later, from the rows. Jira is answered in milliseconds and a
   hub that dies right after answering has lost nothing.
 - **Repeated delivery** is harmless at two levels:
   1. `deliveries (factory, source, dedupe_key)` is unique. The key is Jira's `X-Atlassian-Webhook-Identifier`
@@ -69,7 +69,7 @@ model key held by a relay on the host and an egress proxy that allows only the h
 
 **Verified:** a wrong secret is refused (401); the same delivery twice reports `duplicate: true` and one Run; a
 second, different delivery for the same ticket reports "already has a run under way"; a ticket with no route is
-recorded as `unrouted` and starts when a policy gives it one.
+recorded as `unrouted` and is handed to the orchestrator to place (section 3).
 
 ## 2. API and data model
 
@@ -150,9 +150,18 @@ says "an agent per repo, please"; the hub writes the factory's state into the bo
 components and labels Jira has sent, recent tickets); the agent writes a small declarative policy with a `policy`
 tool that runs the hub's own validator ([`factory/policy.py`](factory/policy.py)); when the turn ends the hub reads
 the policy back, validates it again, versions it and applies it, and queues any tickets that were waiting for a
-route. `grouping` decides allocation: `ticket` (a fresh VM per Run, in parallel), `repo` (one long-lived VM per
-repository, its tickets one after another) or `route`. **The model writes configuration; it is never asked
-anything when a ticket arrives.**
+route. `grouping` decides allocation: `repo` (the default: one long-lived programmer VM per repository, its tickets
+one after another), `route`, or `ticket` (a fresh VM per Run, in parallel).
+
+**A ticket no route fits is the orchestrator's to place.** A ticket a route fits starts at once and no model is
+asked. One that fits none is not left waiting for a label: intake marks the Issue's row (`issues.dispatch =
+'wanted'`, still one transaction and no network), and the hub then starts a turn with the factory's orchestrator
+in the same conversation its owner uses ([`factory/chat.py`](factory/chat.py), `dispatch`): the ticket's title and
+description beside the repositories. The agent answers with `policy assign KEY REPO --why ...` (a Run is queued in
+that repository, on the programmer the grouping gives it) or `policy hold KEY --why ...` (set aside, and the owner
+is told why), and may add a route so the next such ticket starts without it. The mark is the fence between hubs
+(`asking`, taken by one `UPDATE`), a turn that fails is tried again two minutes later, and what was decided is a
+line in the conversation and the first line of the Run's trace.
 
 **Retries and recovery.** Every step is written to be run again from the top: it looks at what is already true
 (the VM exists, the branch is pushed, the merge request is open, a verdict on this commit is in) and does the rest.

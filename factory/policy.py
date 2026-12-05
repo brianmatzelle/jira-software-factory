@@ -3,7 +3,8 @@ programmer VMs are allocated. Stdlib only: the same file ships in the orchestrat
 so the agent that writes a policy checks it with the code that will enforce it.
 
 The policy is data. The orchestrator agent writes it from what its owner says; the hub validates it, versions it
-and evaluates it on every webhook. No model is asked anything when a ticket arrives.
+and evaluates it on every webhook. A ticket a route fits starts at once, with no model asked; one that no route
+fits is handed to the orchestrator to place (chat.py, `dispatch`).
 
     {"trigger": {"status": "In Progress", "labels": []},
      "cancel_statuses": ["To Do", "Backlog"],
@@ -17,7 +18,7 @@ import re
 GROUPINGS = ("ticket", "repo", "route")
 MATCH_LISTS = ("projects", "components", "labels", "types")
 DEFAULT = {"trigger": {"status": "In Progress", "labels": []}, "cancel_statuses": ["To Do", "Backlog"],
-           "grouping": "ticket", "routes": [], "default_repo": None, "review": {"rounds": 3}}
+           "grouping": "repo", "routes": [], "default_repo": None, "review": {"rounds": 3}}
 
 
 def _strs(v, what, problems, most=50):
@@ -135,6 +136,11 @@ def triggers(p, issue):
     if (issue.get("status") or "").lower() != (t.get("status") or "").lower():
         return False
     return _lower(t.get("labels")) <= _lower(issue.get("labels"))
+
+
+def assigned(p, repo):
+    """-> {"repo", "route", "grouping"} for a ticket the orchestrator placed by hand: no route, the policy's grouping."""
+    return {"repo": repo, "route": None, "grouping": p.get("grouping") or DEFAULT["grouping"]}
 
 
 def cancels(p, status):

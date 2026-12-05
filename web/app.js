@@ -5,7 +5,7 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 let token = localStorage.getItem('factory.token') || '';
-let factory = null, selected = null, runCtl = null, boardCtl = null, lastSeq = 0, deltaEl = null, deltaRole = null;
+let factory = null, selected = null, runCtl = null, boardCtl = null, lastSeq = 0, deltaEl = null, deltaRole = null, chatting = false;
 
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -142,7 +142,7 @@ $('chat-text').addEventListener('keydown', (e) => {
 $('chat-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('chat-text').value.trim(); if (!text) return;
-  $('chat-text').value = ''; growChat(); $('chat-send').disabled = true;
+  $('chat-text').value = ''; growChat(); $('chat-send').disabled = true; chatting = true;
   const box = $('chat'); let live = null;
   const say = (node) => { box.append(node); box.scrollTop = box.scrollHeight; };
   try {
@@ -165,7 +165,7 @@ $('chat-form').addEventListener('submit', async (e) => {
     }
   } catch (err) { say(el('div', 'msg system', err.message)); }
   if (live) live.remove();
-  $('chat-send').disabled = false; refreshFactory(); loadBoard();
+  chatting = false; $('chat-send').disabled = false; refreshFactory(); loadBoard();
 });
 
 // -- the board
@@ -176,7 +176,11 @@ async function loadBoard() {
     const tr = el('tr'); if (selected && selected.issue === i.key) tr.className = 'sel';
     const st = i.state || 'none';
     tr.append(el('td', null, i.key), el('td', null, i.summary), el('td', null, i.repo || '—'), el('td', null, i.run ? `#${i.run}` + (i.attempt > 1 ? ` (try ${i.attempt})` : '') : '—'));
-    const td = el('td'); td.append(el('span', 'badge ' + st, i.state ? i.state + (i.rounds ? ` · round ${i.rounds}` : '') : (i.status || 'seen'))); tr.append(td);
+    // no run yet and no route fits: the orchestrator is deciding where it goes, or set it aside (its reason is the tooltip)
+    const asked = !i.state && (i.dispatch === 'wanted' || i.dispatch === 'asking'), held = !i.state && i.dispatch === 'held';
+    const badge = el('span', 'badge ' + (asked ? 'queued' : st), i.state ? i.state + (i.rounds ? ` · round ${i.rounds}` : '') : asked ? 'orchestrator deciding' : held ? 'not placed' : (i.status || 'seen'));
+    if (held && i.dispatch_note) badge.title = i.dispatch_note;
+    const td = el('td'); td.append(badge); tr.append(td);
     tr.addEventListener('click', () => select(i));
     tb.append(tr);
   }
@@ -185,7 +189,8 @@ async function loadBoard() {
 async function watchBoard() {
   if (boardCtl) boardCtl.abort(); boardCtl = new AbortController();
   for (;;) {
-    try { await sse('/v1/stream', {}, (ev) => { if (ev === 'board') { loadBoard(); refreshFactory(); } }, boardCtl.signal); }
+    // the factory also starts turns with the orchestrator (a ticket no route fits), so the conversation is re-read too
+    try { await sse('/v1/stream', {}, (ev) => { if (ev === 'board') { loadBoard(); refreshFactory(); if (!chatting) loadChat().catch(() => {}); } }, boardCtl.signal); }
     catch (e) { if (boardCtl.signal.aborted) return; }
     await new Promise((r) => setTimeout(r, 2000));
   }

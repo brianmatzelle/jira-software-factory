@@ -9,6 +9,11 @@
     policy new-repo NAME [--template T] [--description "..."]
                         ask for a new repository; the hub makes it when the turn ends, before it applies the policy,
                         so the same turn's policy may route to it
+    policy waiting      the tickets no route fits, waiting for you to place them
+    policy assign KEY REPO [--why "..."]
+                        send a waiting ticket to a repository; its run starts when the turn ends
+    policy hold KEY --why "..."
+                        set a waiting ticket aside: no repository is right for it, and the owner is told why
 """
 import argparse
 import json
@@ -41,12 +46,12 @@ def new_repo(argv):
     name, have = a.name.strip().lower(), asked()
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", name):
         sys.exit("policy: a repository's name is lower-case letters, digits, . _ - (up to 40)")
-    if name in [r["name"] for r in state.get("repos", [])] + [r["name"] for r in have]:
+    if name in [r["name"] for r in state.get("repos", [])] + [r["name"] for r in have if r.get("name")]:
         sys.exit(f"policy: there is already a repository named {name}")
     known = [t["name"] for t in state.get("templates", [])]
     if a.template and a.template not in known:
         sys.exit(f"policy: no template named {a.template!r} (there are: {', '.join(known) or 'none'})")
-    if len(have) >= 5:
+    if len([r for r in have if r.get("name")]) >= 5:
         sys.exit("policy: five new repositories a turn at most")
     have.append({"name": name, "template": a.template or None, "description": a.description[:300]})
     with open(ASKED + ".tmp", "w") as f:
@@ -55,8 +60,40 @@ def new_repo(argv):
     print(f"asked for; the hub makes {name} when this turn ends. A policy you set now may route to it.")
 
 
+def place(cmd, argv):
+    ap = argparse.ArgumentParser(prog="policy " + cmd)
+    ap.add_argument("key")
+    if cmd == "assign":
+        ap.add_argument("repo")
+    ap.add_argument("--why", default="")
+    a = ap.parse_args(argv)
+    state, have = json.load(open(STATE)), asked()
+    waiting = {str(w["key"]).upper(): w["key"] for w in state.get("waiting_for_you", [])}
+    key = waiting.get(a.key.strip().upper())
+    if key is None:
+        sys.exit(f"policy: {a.key} isn't waiting to be placed (waiting: {', '.join(waiting.values()) or 'nothing'})")
+    have = [r for r in have if key not in (r.get("assign"), r.get("hold"))]      # said again: the last word counts
+    if cmd == "hold":
+        if not a.why.strip():
+            sys.exit("policy: say why with --why; the owner reads it")
+        have.append({"hold": key, "why": a.why.strip()[:400]})
+    else:
+        repos = [r["name"] for r in state.get("repos", [])] + [r["name"] for r in have if r.get("name")]
+        if a.repo not in repos:
+            sys.exit(f"policy: no repository named {a.repo!r} (there are: {', '.join(repos) or 'none yet'})")
+        have.append({"assign": key, "repo": a.repo, "why": a.why.strip()[:400]})
+    with open(ASKED + ".tmp", "w") as f:
+        json.dump(have, f, indent=1)
+    os.replace(ASKED + ".tmp", ASKED)
+    print(f"{key}: set aside; the owner is told why" if cmd == "hold" else f"{key} goes to {a.repo}; its run starts when this turn ends")
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd in ("assign", "hold"):
+        return place(cmd, sys.argv[2:])
+    if cmd == "waiting":
+        return print(json.dumps(json.load(open(STATE)).get("waiting_for_you", []), indent=1))
     if cmd == "state":
         print(open(STATE).read())
     elif cmd == "show":
@@ -70,7 +107,7 @@ def main():
             p = json.load(sys.stdin)
         except ValueError as e:
             sys.exit(f"policy: that isn't JSON ({e})")
-        repos = [r["name"] for r in json.load(open(STATE)).get("repos", [])] + [r["name"] for r in asked()]
+        repos = [r["name"] for r in json.load(open(STATE)).get("repos", [])] + [r["name"] for r in asked() if r.get("name")]
         clean, problems = policylib.validate(p, repos)
         if problems:
             sys.exit("policy: not saved:\n" + "\n".join(" - " + x for x in problems))
