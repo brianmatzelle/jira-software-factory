@@ -1,0 +1,1 @@
+{"description": "a small Python web app (standard library only) with pages, a JSON API and tests; served at its own address, redeployed on every merge", "app": true}

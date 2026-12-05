@@ -11,7 +11,11 @@
                                        factory's orchestrator VM is made at once.
   GET  /v1/factory                     the factory: webhook URL and secret, repositories, policy, capacity
   PUT  /v1/factory/jira {site,email,token,done_transition}   optional: lets the factory comment on tickets
-  POST /v1/repos       {name, description?, import_url?, demo?}   a repository on the git VM (demo: with a small seeded app)
+  POST /v1/repos       {name, description?, template?, import_url?, demo?}   a repository on the git VM. `template`
+                                       starts it from templates/<name>; a web template also gives it an address and
+                                       a VM, and every merge is deployed there (apps.py)
+  GET  /v1/apps                        the factory's served apps: address, the commit live, the commit wanted, state
+  POST /v1/apps/{repo}/deploy          deploy the base branch as it stands now (again, after a deploy that failed)
   GET  /v1/policy | PUT /v1/policy     the routing policy, by hand (the orchestrator chat is the usual way)
   GET  /v1/chat?after=N                the conversation with the orchestrator
   POST /v1/chat        {text}          say something to it -> NDJSON: status, delta, tool, done|error, line, end
@@ -26,12 +30,14 @@
   GET  /v1/stream                      SSE: {"type":"board"} whenever anything on the factory's board changed
   GET  /v1/deliveries                  the last webhooks and what each one did
   GET  /health                         the hub, the database, the daemon, the git VM
+  *    anything, Host: <app's name>    passed to that app's VM (the name is <repo>-<factory>.<apps.domain>)
 
 The stream is the trace table read forward. An agent's output is written to Postgres first and a NOTIFY says so;
 a watcher is sent what is in the table past the seq it has. So a reconnect, a second watcher, a hub restart and
 "show me yesterday's run" are all the same read.
 """
 import hashlib
+import http.client
 import http.server
 import json
 import os
@@ -44,7 +50,7 @@ import urllib.parse
 
 import psycopg
 
-from . import chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, intake, jira as jiramod, policy as policymod, sosa as sosamod
+from . import apps as appsmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, intake, jira as jiramod, policy as policymod, sosa as sosamod
 from .db import J, LIVE, TERMINAL
 
 WEB = os.path.join(config.REPO, "web")
@@ -53,6 +59,9 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/join": ("index.html
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 MAX_BODY = 2 << 20
 REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade",
+       "content-length", "host", "server", "date", "x-robots-tag", "x-content-type-options"}
+MAX_APP_BODY = 8 << 20
 
 
 def log(msg):
@@ -110,21 +119,23 @@ class Hub:
         self.forge = forgemod.Forge(config.forge_url(cfg), json.loads(fj)["token"])
         self.forge_admin = json.loads(fj)["admin"]
         self.bus = Bus()
-        self.engine = enginemod.Engine(cfg, self.db, self.sosa, self.forge)
-        self.chat = chatmod.Chat(cfg, self.db, self.sosa)
+        self.apps = appsmod.Apps(cfg, self.db, self.sosa, self.forge)
+        self.engine = enginemod.Engine(cfg, self.db, self.sosa, self.forge, self.apps)
+        self.chat = chatmod.Chat(cfg, self.db, self.sosa, self.make_repo)
         self.wrong = {}
         self.public = cfg["hub"]["public_url"].rstrip("/")
 
     def start(self):
         threading.Thread(target=self.listen_forever, daemon=True, name="listen").start()
         self.engine.start()
+        self.apps.start()
 
     def listen_forever(self):
         """One connection that only listens. What it hears wakes streams, the scheduler, and a run being cancelled."""
         while True:
             try:
                 with psycopg.connect(self.dsn, autocommit=True) as c:
-                    for ch in ("run_events", "board", "run_ctl", "queue"):
+                    for ch in ("run_events", "board", "run_ctl", "queue", "apps"):
                         c.execute(f"LISTEN {ch}")
                     log("listening to Postgres")
                     for n in c.notifies():
@@ -136,6 +147,8 @@ class Hub:
                             self.engine.on_cancel(int(n.payload))
                         elif n.channel == "queue":
                             self.engine.poke()
+                        elif n.channel == "apps":
+                            self.apps.poke()
             except Exception as e:  # noqa: BLE001
                 log(f"listen: {type(e).__name__}: {e}; again in 2 s")
                 time.sleep(2)
@@ -187,7 +200,12 @@ class Hub:
             if fg.get("view"):
                 git = {"url": f"{self.git_public}/{fg['org']}", "user": fg["view"]["user"], "password": fg["view"]["password"]}
         return {"id": fid, "git": git, "git_url": self.git_public, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
-                "repos": self.db.q("SELECT name, description, forge_path, base FROM repos WHERE factory_id = %s ORDER BY name", fid),
+                "repos": self.db.q(
+                    "SELECT p.name, p.description, p.forge_path, p.base, a.host AS app_host, a.state AS app_state, a.error AS app_error, "
+                    "a.live_sha AS app_live, a.dns AS app_dns FROM repos p LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name "
+                    "WHERE p.factory_id = %s ORDER BY p.name", fid),
+                "templates": [{"name": t["name"], "description": t["description"], "app": t["app"]} for t in appsmod.templates().values()
+                              if self.apps.enabled or not t["app"]],
                 "policy": fac["policy"], "policy_version": fac["policy_version"],
                 "jira": {"site": j.get("site"), "email": j.get("email"), "connected": bool(j.get("token")), "done_transition": j.get("done_transition")},
                 "capacity": {"runs_at_once": self.cfg["capacity"]["runs"], "under_way": live, "queued": queued},
@@ -201,13 +219,27 @@ class Hub:
             raise Refused(409, "exists", f"there is already a repository named {name}")
         org, fg = fac["forge"]["org"], fac["forge"]
         desc = str(b.get("description") or "")[:300]
+        tpl, tname = None, str(b.get("template") or "").strip()
+        if tname and tname not in ("empty", "none"):
+            tpl = appsmod.templates().get(tname)
+            if tpl is None:
+                raise Refused(400, "template", f"no template named {tname!r} (there are: {', '.join(appsmod.templates()) or 'none'})")
+            if tpl["app"]:
+                if not self.apps.enabled:
+                    raise Refused(400, "template", "this host serves no apps (factory.yaml has no apps.domain)")
+                most = int(self.apps.a.get("per_factory") or 5)
+                if self.db.one("SELECT count(*) AS n FROM apps WHERE factory_id = %s", fac["id"])["n"] >= most:
+                    raise Refused(409, "apps", f"a factory may have {most} served apps, and this one has them")
         writers = (fg["dev"]["user"], fg["rev"]["user"])
         try:
             if b.get("import_url"):
                 self.forge.migrate_repo(org, name, str(b["import_url"]), desc, writers)
             else:
                 self.forge.make_repo(org, name, desc, writers)
-                if b.get("demo"):
+                if tpl:
+                    self.forge.commit_files(f"{org}/{name}", "main", {fp: appsmod.fill(text, name, desc) for fp, text in tpl["files"].items()},
+                                            f"Start from the {tname} template")
+                elif b.get("demo"):
                     files = {}
                     for root, _, fns in os.walk(DEMO):
                         for fn in fns:
@@ -220,8 +252,9 @@ class Hub:
             raise Refused(502, "forge", str(e))
         self.db.q("INSERT INTO repos (factory_id, name, forge_path, description, base) VALUES (%s, %s, %s, %s, %s)",
                   fac["id"], name, f"{org}/{name}", desc, info.get("default_branch") or "main")
+        url = self.apps.create(fac["id"], name) if tpl and tpl["app"] else None
         self.db.q("SELECT pg_notify('board', %s)", fac["id"])
-        return {"name": name, "forge_path": f"{org}/{name}", "description": desc}
+        return {"name": name, "forge_path": f"{org}/{name}", "description": desc, "template": tname or None, "url": url}
 
     # -- reads
     def issues(self, fid):
@@ -322,7 +355,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def handle_one(self, method):
         self.took = False
         try:
-            self.route(method)
+            host = (self.headers.get("host") or "").split(":")[0].lower()
+            if self.hub.apps.is_app_host(host):
+                self.proxy(host)                # an app's name: nothing of the hub's own is served under it
+            else:
+                self.route(method)
         except Refused as e:
             self.reply(e.status, {"ok": False, "error": e.code, "message": e.message})
         except (BrokenPipeError, ConnectionResetError):
@@ -335,7 +372,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log(f"{method} {self.path}: {type(e).__name__}: {e}")
             self.close_connection = True
             self.reply(500, {"ok": False, "error": "internal", "message": "the hub hit an error"})
-        if method in ("POST", "PUT") and not self.took:
+        if self.command not in ("GET", "HEAD") and not self.took:
             self.close_connection = True      # a body nobody read would be taken for the next request
 
     def do_GET(self):
@@ -349,6 +386,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self.handle_one("PUT")
+
+    def do_DELETE(self):
+        self.handle_one("DELETE")
+
+    def do_PATCH(self):
+        self.handle_one("PATCH")
+
+    def do_OPTIONS(self):
+        self.handle_one("OPTIONS")
+
+    # -- an app's name: the request goes to its VM
+    def page(self, code, text):
+        data = (text + "\n").encode()
+        self.send_response(code)
+        self.send_header("content-type", "text/plain; charset=utf-8")
+        self.send_header("content-length", str(len(data)))
+        self.send_header("cache-control", "no-store")
+        if self.close_connection:
+            self.send_header("connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def proxy(self, host):
+        """The request, as it came, to the app's port on this host; the answer streamed back. Bodies need a
+        content-length; upgrades (WebSockets) are not carried."""
+        app = self.hub.apps.lookup(host)
+        if app is None:
+            return self.page(404, "No app at this address.")
+        if not app["upstream"] or not app["live_sha"]:
+            return self.page(503, "This app has not been deployed yet. Its state is on the factory's page.")
+        try:
+            n = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > MAX_APP_BODY or "chunked" in (self.headers.get("transfer-encoding") or "").lower():
+            self.close_connection = True
+            return self.page(413, "A request body needs a content-length of at most 8 MB.")
+        body = self.rfile.read(n) if n else None
+        self.took = True
+        up = urllib.parse.urlparse(app["upstream"])
+        heads = {k: v for k, v in self.headers.items() if k.lower() not in HOP and not k.lower().startswith(("x-forwarded-", "cf-"))}
+        heads.update({"Host": host, "X-Forwarded-Host": host, "X-Forwarded-Proto": "https", "X-Forwarded-For": self.where(), "Connection": "close"})
+        c = http.client.HTTPConnection(up.hostname, up.port, timeout=120)
+        try:
+            try:
+                c.request(self.command, self.path, body=body, headers=heads)
+                r = c.getresponse()
+            except (OSError, http.client.HTTPException):
+                return self.page(502, "The app isn't answering. If it was just deployed, try again in a moment.")
+            length = r.getheader("content-length")
+            bodiless = self.command == "HEAD" or r.status in (204, 304) or r.status < 200
+            self.send_response(r.status)
+            for k, v in r.getheaders():
+                if k.lower() not in HOP:
+                    self.send_header(k, appsmod.strip_cookie_domain(v) if k.lower() == "set-cookie" else v)
+            if length is not None:
+                self.send_header("content-length", length)
+            elif not bodiless:                  # no length: the body ends when the connection does
+                self.send_header("connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            while not bodiless:
+                chunk = r.read1(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                if length is None:
+                    self.wfile.flush()
+        except (OSError, http.client.HTTPException):
+            self.close_connection = True
+        finally:
+            c.close()
 
     def route(self, method):
         url = urllib.parse.urlparse(self.path)
@@ -394,6 +504,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "as": who})
         if p == ["v1", "repos"] and method == "POST":
             return self.reply(201, {"ok": True, "repo": hub.make_repo(fac, self.body())})
+        if p == ["v1", "apps"] and method == "GET":
+            return self.reply(200, {"apps": db.q(
+                "SELECT repo, host, 'https://' || host AS url, state, want_sha, live_sha, error, dns, deployed_at FROM apps WHERE factory_id = %s ORDER BY repo", fid)})
+        if len(p) == 4 and p[:2] == ["v1", "apps"] and p[3] == "deploy" and method == "POST":
+            self.took = True
+            repo = urllib.parse.unquote(p[2])
+            if db.one("SELECT 1 FROM apps WHERE factory_id = %s AND repo = %s", fid, repo) is None:
+                raise Refused(404, "no_app", "no served app for that repository")
+            try:
+                return self.reply(202, {"ok": True, "want_sha": hub.apps.want_head(fid, repo)})
+            except forgemod.ForgeError as e:
+                raise Refused(502, "forge", str(e))
         if p == ["v1", "policy"] and method == "GET":
             return self.reply(200, {"policy": fac["policy"], "version": fac["policy_version"],
                                     "versions": db.q("SELECT version, author, at FROM policy_versions WHERE factory_id = %s ORDER BY version DESC LIMIT 50", fid)})

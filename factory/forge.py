@@ -25,7 +25,7 @@ class Forge:
     def as_(self, token):
         return Forge(self.url, token)
 
-    def call(self, method, path, body=None, basic=None, raw=False, timeout=60):
+    def call(self, method, path, body=None, basic=None, raw=False, binary=False, timeout=60):
         data = None if body is None else json.dumps(body).encode()
         h = {"Content-Type": "application/json", "Accept": "application/json"}
         if basic:
@@ -40,6 +40,8 @@ class Forge:
             raise ForgeError(e.code, f"forge {method} {path}: {e.code} {e.read().decode(errors='replace')[:300]}")
         except OSError as e:
             raise ForgeError(503, f"the git VM didn't answer {method} {path} ({e})")
+        if binary:
+            return got
         if raw:
             return got.decode(errors="replace")
         return json.loads(got) if got else {}
@@ -125,6 +127,14 @@ class Forge:
                 o["sha"] = cur["sha"]
             ops.append(o)
         return self.call("POST", f"/repos/{path}/contents", {"branch": branch, "message": message, "files": ops})
+
+    def head(self, path, branch):
+        """The commit a branch is at."""
+        return self.call("GET", f"/repos/{path}/branches/{urllib.parse.quote(branch, safe='')}")["commit"]["id"]
+
+    def archive(self, path, sha):
+        """The repository at a commit, as .tar.gz bytes (one top directory)."""
+        return self.call("GET", f"/repos/{path}/archive/{sha}.tar.gz", binary=True, timeout=120)
 
     # -- merge requests
     def pr_for(self, path, branch):

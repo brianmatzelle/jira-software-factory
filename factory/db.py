@@ -118,6 +118,27 @@ CREATE TABLE IF NOT EXISTS run_events (
   data   jsonb NOT NULL DEFAULT '{}',
   PRIMARY KEY (run_id, seq)
 );
+-- A repository that is served. want_sha is the commit that should be live, live_sha the one that is; the deployer
+-- (apps.py) works on the difference, under a lease like a run's.
+CREATE TABLE IF NOT EXISTS apps (
+  factory_id    text REFERENCES factories ON DELETE CASCADE,
+  repo          text,
+  host          text NOT NULL UNIQUE,              -- <repo>-<factory>.<apps.domain>
+  box           text NOT NULL,                     -- its VM
+  upstream      text,                              -- the VM's port on this host: where the hub passes requests
+  want_sha      text,
+  live_sha      text,
+  state         text NOT NULL DEFAULT 'pending',   -- pending | deploying | live | failed (the live version still serves)
+  error         text,
+  tries         int  NOT NULL DEFAULT 0,
+  dns           text,                              -- 'ok', or what cloudflared said
+  dns_tries     int  NOT NULL DEFAULT 0,
+  lease_owner   text,
+  lease_expires timestamptz,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  deployed_at   timestamptz,
+  PRIMARY KEY (factory_id, repo)
+);
 CREATE TABLE IF NOT EXISTS chat (
   factory_id text REFERENCES factories ON DELETE CASCADE,
   seq        bigserial,

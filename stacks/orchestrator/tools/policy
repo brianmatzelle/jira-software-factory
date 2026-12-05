@@ -5,16 +5,54 @@
     policy show         the policy as it stands in this box
     policy check        read a policy (JSON) on stdin and say what is wrong with it, changing nothing
     policy set          read a policy (JSON) on stdin, check it, and save it; the hub applies it when the turn ends
+    policy templates    what a new repository can start from
+    policy new-repo NAME [--template T] [--description "..."]
+                        ask for a new repository; the hub makes it when the turn ends, before it applies the policy,
+                        so the same turn's policy may route to it
 """
+import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import policylib  # noqa: E402  the hub's own checker, shipped with the stack
 
 DIR = "/srv/factory"
-STATE, POLICY = os.path.join(DIR, "state.json"), os.path.join(DIR, "policy.json")
+STATE, POLICY, ASKED = os.path.join(DIR, "state.json"), os.path.join(DIR, "policy.json"), os.path.join(DIR, "requests.json")
+
+
+def asked():
+    try:
+        got = json.load(open(ASKED))
+        return got if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def new_repo(argv):
+    ap = argparse.ArgumentParser(prog="policy new-repo")
+    ap.add_argument("name")
+    ap.add_argument("--template", default="")
+    ap.add_argument("--description", default="")
+    a = ap.parse_args(argv)
+    state = json.load(open(STATE))
+    name, have = a.name.strip().lower(), asked()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", name):
+        sys.exit("policy: a repository's name is lower-case letters, digits, . _ - (up to 40)")
+    if name in [r["name"] for r in state.get("repos", [])] + [r["name"] for r in have]:
+        sys.exit(f"policy: there is already a repository named {name}")
+    known = [t["name"] for t in state.get("templates", [])]
+    if a.template and a.template not in known:
+        sys.exit(f"policy: no template named {a.template!r} (there are: {', '.join(known) or 'none'})")
+    if len(have) >= 5:
+        sys.exit("policy: five new repositories a turn at most")
+    have.append({"name": name, "template": a.template or None, "description": a.description[:300]})
+    with open(ASKED + ".tmp", "w") as f:
+        json.dump(have, f, indent=1)
+    os.replace(ASKED + ".tmp", ASKED)
+    print(f"asked for; the hub makes {name} when this turn ends. A policy you set now may route to it.")
 
 
 def main():
@@ -23,12 +61,16 @@ def main():
         print(open(STATE).read())
     elif cmd == "show":
         print(open(POLICY).read())
+    elif cmd == "templates":
+        print(json.dumps(json.load(open(STATE)).get("templates", []), indent=1))
+    elif cmd == "new-repo":
+        new_repo(sys.argv[2:])
     elif cmd in ("check", "set"):
         try:
             p = json.load(sys.stdin)
         except ValueError as e:
             sys.exit(f"policy: that isn't JSON ({e})")
-        repos = [r["name"] for r in json.load(open(STATE)).get("repos", [])]
+        repos = [r["name"] for r in json.load(open(STATE)).get("repos", [])] + [r["name"] for r in asked()]
         clean, problems = policylib.validate(p, repos)
         if problems:
             sys.exit("policy: not saved:\n" + "\n".join(" - " + x for x in problems))

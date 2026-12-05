@@ -48,8 +48,8 @@ def log(msg):
 
 
 class Engine:
-    def __init__(self, cfg, db, sosa, forge):
-        self.cfg, self.db, self.sosa, self.forge = cfg, db, sosa, forge
+    def __init__(self, cfg, db, sosa, forge, apps=None):
+        self.cfg, self.db, self.sosa, self.forge, self.apps = cfg, db, sosa, forge, apps
         self.me = f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
         self.lease = int(cfg["limits"]["lease_s"])
         self.drivers = {}            # run id -> thread
@@ -243,7 +243,9 @@ class Engine:
             mr = f"merge request !{run['pr_number']} in {run['repo']}" + (f" ({pub}{run['pr_url']})" if pub and run["pr_url"] else "") if run["pr_number"] else None
             where = f"{self.cfg['hub']['public_url']}/ (run {run['id']})"
             if run["state"] == "merged":
-                c.comment(run["issue_key"], f"The factory merged this: {mr}, after {run['rounds']} round(s) of requested changes. Trace: {where}")
+                app = self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s AND live_sha IS NOT NULL", run["factory_id"], run["repo"])
+                c.comment(run["issue_key"], f"The factory merged this: {mr}, after {run['rounds']} round(s) of requested changes."
+                          + (f" The app is at https://{app['host']}" if app else "") + f" Trace: {where}")
                 if (run["f_jira"] or {}).get("done_transition"):
                     c.transition(run["issue_key"], run["f_jira"]["done_transition"])
             else:
@@ -493,4 +495,29 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
                         raise Fatal(f"the git VM refused to merge !{n}: {e}")
                     raise
         self.db.emit(rid, "pr", {"number": n, "action": "merged"})
+        self.deploy(run)
         return "merged", {}
+
+    def deploy(self, run):
+        """A served repository's merge is deployed: the deployer (apps.py) is told the base branch moved, and the
+        run's trace says how that went. The run is merged whatever the deploy does; a version that won't come up
+        leaves the one before it serving, and the app's row says why."""
+        rid, fid, repo = run["id"], run["factory_id"], run["repo"]
+        app = self.apps and self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s", fid, repo)
+        if not app:
+            return
+        url = f"https://{app['host']}"
+        try:
+            sha = self.apps.want_head(fid, repo)
+        except forgemod.ForgeError as e:
+            return self.db.emit(rid, "status", {"text": f"the deploy to {url} wasn't started ({str(e)[:200]})"})
+        self.db.emit(rid, "status", {"text": f"deploying {sha[:10]} to {url}"})
+        until = time.time() + 240
+        while time.time() < until:
+            a = self.db.one("SELECT state, want_sha, live_sha, error FROM apps WHERE factory_id = %s AND repo = %s", fid, repo)
+            if a["live_sha"] == sha or a["want_sha"] != sha:     # live, or a later merge's deploy has taken over
+                return self.db.emit(rid, "status", {"text": f"live at {url}"})
+            if a["state"] == "failed":
+                return self.db.emit(rid, "status", {"text": f"the deploy failed, and the version before it is still what {url} serves: {a['error']}"})
+            time.sleep(2)
+        self.db.emit(rid, "status", {"text": f"the deploy is taking long; the app's state is on the factory's page ({url})"})

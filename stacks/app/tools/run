@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The keeper's `run`: the release the hub wants, in the foreground on $PORT. Before the first deploy (and in the
+# bake) that is the placeholder in /srv/app. A release is started with `sh run`, from its own directory, so the
+# version that is live and the one being tried never share files.
+set -euo pipefail
+want=$(cat /srv/releases/want 2>/dev/null || true)
+if [ -n "$want" ] && [ -f "/srv/releases/$want/run" ]; then cd "/srv/releases/$want"; else cd /srv/app; fi
+export DATA_DIR=${DATA_DIR:-/srv/data} PYTHONDONTWRITEBYTECODE=1
+exec sh ./run

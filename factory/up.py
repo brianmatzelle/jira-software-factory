@@ -16,7 +16,7 @@ import time
 from . import config, sosa
 
 STACK_DIRS = {"fac-postgres": "postgres", "fac-forge": "forge", "fac-programmer": "programmer",
-              "fac-reviewer": "reviewer", "fac-orchestrator": "orchestrator"}
+              "fac-reviewer": "reviewer", "fac-orchestrator": "orchestrator", "fac-app": "app"}
 USES_FORGE = ("fac-programmer", "fac-reviewer")
 
 

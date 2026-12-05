@@ -52,6 +52,15 @@ agents:                            # VMs made on demand
     cpus: 2
     disk: 12G
 
+apps:                              # a served web app: one VM per repository made from a web template (templates/)
+  stack: fac-app
+  mem: 1G
+  cpus: 1
+  disk: 4G
+  per_factory: 5                   # apps a factory may have
+  domain: starting.cc              # an app is at https://<repo>-<factory>.<domain>, through the hub
+  cloudflared_config: ~/.cloudflared/factory-host.yml   # the tunnel each app's DNS record is pointed at
+
 capacity:
   runs: 3                          # runs under way at once, across every factory; the rest wait in the queue
 

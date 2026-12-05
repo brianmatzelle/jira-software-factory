@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem; }
+h1 { font-size: 1.75rem; margin: 0 0 0.5rem; }
+code { font: 0.9em ui-monospace, monospace; }
+.muted { opacity: 0.65; }

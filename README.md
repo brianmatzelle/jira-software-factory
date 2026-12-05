@@ -217,6 +217,43 @@ programmer's token cannot submit a verdict.
 
 ---
 
+## Beyond the prompt: new projects, served
+
+Not one of the four steps; it is what makes the loop visible from outside. Tell the orchestrator "start a
+guestbook web app" and a ticket later there is a page at an address of its own.
+
+- **New repositories from templates.** The orchestrator has a second thing it can ask for besides the policy:
+  `policy new-repo NAME --template T`. As with the policy, the agent only writes a request in its VM; when its
+  turn ends the hub makes the repository with the code the API uses (`POST /v1/repos {template}`), so the same
+  checks and limits apply, and then applies the policy, which may route to it. `templates/` holds what a
+  repository can start from: `python-web` and `static-site`.
+- **A template is a contract.** `sh run` listens on `$PORT`, `GET /healthz` answers 200, `sh test` passes, and
+  nothing comes from the network (Python's standard library only). It is written in the repository's README, so
+  the programmer and the reviewer read it like any other convention of the repository.
+- **Served apps are rows the hub converges on** (`apps.py`), the way runs are. An app has `want_sha` and
+  `live_sha`. A merge sets `want_sha` to the base branch's head; the deployer, under a lease, fetches that commit
+  from the git VM as an archive, unpacks it in the app's VM, and has the VM's keeper start it beside the live
+  version and swap only when `/healthz` answers. A version that will not start leaves the one before it serving
+  and the row `failed` with the reason. `$DATA_DIR` in the VM survives deploys.
+- **The app's VM** (`fac-app`) has no network and no credential: the hub hands it code, it never fetches any.
+- **Its address** is `https://<repo>-<factory>.<apps.domain>`: one DNS record per app, made by the hub with
+  `cloudflared` and pointed at the factory's tunnel, never overwriting a record that exists. The hub passes a
+  request for that name to the VM's port; nothing of the hub's own is served under an app's name.
+- **In the trace.** The run's last lines are `deploying 139dee6f27 to https://...` and `live at https://...`, and
+  the Jira comment carries the address.
+
+Why not Terraform: there is no cloud API under this, only VMs behind a local socket, and Postgres already holds
+the desired state. A second tool would have kept a second copy of it.
+
+**Verified:** asked in the chat for a guestbook; the orchestrator made the repository from `python-web` and a route
+for Jira project `GB` in one turn, and the starting page was live 30 s later. Ticket GB-1 (form, `POST /sign`,
+entries newest first, kept in `DATA_DIR`): coded, approved, merged and live at its address 100 s after the
+webhook, $0.19. Signed through the public address; the entry was still there after another deploy. A commit
+whose `run` exits was asked for directly: the row went `failed` with the keeper's reason, the address kept
+answering 200 from the version before, and "Deploy again" brought it back to `live`. The reviewer VM's first
+turn in that run failed once on a fresh VM (`Permission denied: /usr/local/bin/claude`) and passed on the step's
+retry. The repository list's new markup on the factory page has not been looked at in a browser.
+
 ## Limits, said plainly
 
 - **One host, one hub.** The leases, the advisory-locked claim and `LISTEN/NOTIFY` are what several hubs need, and
@@ -238,6 +275,12 @@ programmer's token cannot submit a verdict.
 - **Secrets at rest** (webhook secrets, the forge bots' tokens, a Jira API token) are plain columns in the db VM.
 - **Agents have no package registry.** The programmer's egress is the git VM only; a repository whose build fetches
   dependencies needs its registry named in the stack.
+- **Served apps are public and share a parent domain** with the factory. Anyone with the address can use one,
+  and it runs code an agent wrote, in a VM with no network and 1 GB. Cookies an app sets with a `Domain` are
+  narrowed to its own name, but script in an app's page can still set a cookie for the parent domain, so a real
+  deployment gives apps a domain of their own (`apps.domain`). The proxy carries no WebSockets and wants a
+  content-length. A factory may have five apps; there is no way yet to delete one. Bring-your-own-domain is not
+  written.
 - **Sign-up is behind one shared password** (`/join`), since every factory spends the host's model key. There are
   no per-person accounts: a factory's key is its only credential, shown once.
 
@@ -258,7 +301,7 @@ Without a Jira site, `bin/factory emit URL SECRET KEY --summary ... [--twice]` s
 Jira Cloud's.
 
 ```sh
-python3 -m unittest discover -s tests -v      # the signature, the payload, the policy
+python3 -m unittest discover -s tests -v      # the signature, the payload, the policy, app names and templates
 ```
 
 ## Layout
@@ -266,8 +309,9 @@ python3 -m unittest discover -s tests -v      # the signature, the payload, the 
 ```
 factory.yaml            the topology
 factory/                the hub: hub.py (HTTP), intake.py, engine.py (scheduler and steps), chat.py (orchestrator),
-                        policy.py, db.py, forge.py, jira.py, sosa.py, up.py, cli.py
-stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator
+                        apps.py (served apps), policy.py, db.py, forge.py, jira.py, sosa.py, up.py, cli.py
+stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator, app
+templates/              what a new repository can start from: python-web, static-site
 web/                    the page: connect Jira, repositories, the orchestrator, tickets, a Run live
 units/, deploy/         systemd user units and the one-time setup
 demo/seed/              a small repository for a demo factory

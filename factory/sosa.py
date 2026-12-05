@@ -130,6 +130,10 @@ class Daemon:
     def start(self, name):
         return self.call("POST", f"/v1/boxes/{name}/start", {}, timeout=480)
 
+    def push(self, name):
+        """The stack as it is on the host now (its tools, its settings), into a running box made from an older one."""
+        return self.call("POST", f"/v1/boxes/{name}/push", {"stack": True}, timeout=240)
+
     def stop(self, name):
         return self.call("POST", f"/v1/boxes/{name}/stop", {}, timeout=240)
 

@@ -78,3 +78,5 @@ tbody tr:hover, tbody tr.sel { background: color-mix(in srgb, var(--accent) 9%, 
 
 .stack { display: flex; flex-direction: column; gap: .4rem; margin: .5rem 0; }
 #jira-back { margin: .6rem 0 1rem; }
+.app { margin: 2px 0 6px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.app .muted { flex-basis: 100%; }

@@ -71,14 +71,14 @@
         <form id="repo-form" class="row">
           <input id="repo-name" placeholder="name" maxlength="40">
           <input id="repo-desc" placeholder="what it is">
-          <label class="check"><input id="repo-demo" type="checkbox" checked> seed a demo app</label>
+          <select id="repo-template" title="what the repository starts with"></select>
           <button>Add</button>
         </form>
         <p id="repo-error" class="error"></p>
       </section>
       <section class="card" id="chat-card">
         <h2>Orchestrator</h2>
-        <p class="muted">Tell it how tickets map to repositories and VMs: "an agent per repo, please".</p>
+        <p class="muted">Tell it how tickets map to repositories and VMs ("an agent per repo, please"), or to start a project ("a new web app for a guestbook").</p>
         <div id="chat" class="chat"></div>
         <form id="chat-form" class="row">
           <input id="chat-text" placeholder="Say how tickets should be routed" maxlength="8000" autocomplete="off">

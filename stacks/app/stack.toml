@@ -1,0 +1,26 @@
+name = "fac-app"
+description = "a web app's VM: serves one repository's main branch; the hub puts each merged version in and swaps it live"
+
+[box]
+mem = "1G"
+cpus = 1
+disk = "4G"
+
+[agent]                # nobody sends it turns: what runs here is the repository's own code
+user = "sosa"
+sudo = false
+cwd = "/srv/app"
+max_turns = 5
+
+[app]
+dir = "/srv/app"
+run = "tools/run"
+health = "tools/health"
+ports = [8080]
+ready_s = 45
+
+[egress]               # it reaches nothing, and holds no credential: the hub hands it the code as an archive
+allow = []
+
+[env]
+DATA_DIR = "/srv/data"

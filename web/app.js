@@ -65,7 +65,28 @@ function renderFactory() {
   const c = factory.capacity;
   $('capacity').textContent = `${c.under_way} of ${c.runs_at_once} runs under way on this host` + (c.queued ? `, ${c.queued} queued` : '');
   const ul = $('repos'); ul.replaceChildren();
-  for (const r of factory.repos) { const li = el('li'); li.append(el('strong', null, r.name), el('span', 'muted', r.description ? '  ' + r.description : '')); ul.append(li); }
+  for (const r of factory.repos) {
+    const li = el('li'); li.append(el('strong', null, r.name), el('span', 'muted', r.description ? '  ' + r.description : ''));
+    if (r.app_host) {                                   // a served app: its address, and how its last deploy went
+      const line = el('div', 'app'), a = el('a', null, r.app_host); a.href = 'https://' + r.app_host; a.target = '_blank'; a.rel = 'noopener';
+      const st = r.app_state === 'live' ? 'live' : r.app_state === 'failed' ? 'failed' : 'deploying';
+      line.append(a, el('span', 'badge ' + (st === 'live' ? 'merged' : st === 'failed' ? 'failed' : 'coding'), st + (r.app_live ? ' · ' + r.app_live.slice(0, 7) : '')));
+      if (st === 'failed') {
+        const b = el('button', 'quiet', 'Deploy again');
+        b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', `/v1/apps/${encodeURIComponent(r.name)}/deploy`); } catch (e) { $('repo-error').textContent = e.message; } refreshFactory(); });
+        line.append(b, el('div', 'muted', r.app_error || ''));
+      }
+      if (r.app_dns && r.app_dns !== 'ok') line.append(el('div', 'muted', 'its DNS record was not made: ' + r.app_dns));
+      li.append(line);
+    }
+    ul.append(li);
+  }
+  const sel = $('repo-template');
+  if (!sel.options.length) {
+    sel.append(new Option('empty', ''));
+    for (const t of factory.templates || []) { const o = new Option(t.name + (t.app ? ' (served)' : ''), t.name); o.title = t.description; sel.append(o); }
+    sel.append(new Option('demo library', 'demo'));
+  }
   if (!factory.repos.length) ul.append(el('li', 'muted', 'None yet. Add one so tickets have somewhere to go.'));
   const g = factory.git;
   $('git-box').classList.toggle('hidden', !g);
@@ -89,7 +110,7 @@ $('jira-clear').addEventListener('click', async () => {
 });
 $('repo-form').addEventListener('submit', async (e) => {
   e.preventDefault(); $('repo-error').textContent = '';
-  try { await api('POST', '/v1/repos', { name: $('repo-name').value, description: $('repo-desc').value, demo: $('repo-demo').checked }); $('repo-name').value = $('repo-desc').value = ''; refreshFactory(); }
+  try { await api('POST', '/v1/repos', { name: $('repo-name').value, description: $('repo-desc').value, ...($('repo-template').value === 'demo' ? { demo: true } : { template: $('repo-template').value }) }); $('repo-name').value = $('repo-desc').value = ''; refreshFactory(); }
   catch (err) { $('repo-error').textContent = err.message; }
 });
 

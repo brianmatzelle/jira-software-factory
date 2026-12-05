@@ -13,6 +13,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import jira  # noqa: E402
 import policy  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+try:
+    from factory import apps  # noqa: E402  needs PyYAML (the hub's venv has it)
+except ImportError:
+    apps = None
+
 
 class Signature(unittest.TestCase):
     def sig(self, secret, raw):
@@ -98,6 +104,33 @@ class Policy(unittest.TestCase):
         ticket = {**repo, "grouping": "ticket"}
         self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-2", 1))
         self.assertNotEqual(policy.group_key(ticket, "A-1", 1), policy.group_key(ticket, "A-1", 2))
+
+
+@unittest.skipIf(apps is None, "PyYAML isn't installed here")
+class Apps(unittest.TestCase):
+    def test_an_address_is_one_label_and_unique_per_repository(self):
+        self.assertEqual(apps.host_for("weather", "f12345678", "example.com"), "weather-f12345678.example.com")
+        a, b = apps.host_for("a.b", "f12345678", "example.com"), apps.host_for("a-b", "f12345678", "example.com")
+        self.assertNotEqual(a, b)
+        for h in (a, b, apps.host_for("x" * 40, "f12345678", "example.com")):
+            label = h.split(".")[0]
+            self.assertRegex(label, r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+        self.assertLessEqual(len(apps.box_for("x" * 40, "f12345678")), 32)
+
+    def test_templates_keep_the_contract(self):
+        ts = apps.templates()
+        self.assertTrue({"python-web", "static-site"} <= set(ts))
+        for t in ts.values():
+            if t["app"]:
+                self.assertIn("run", t["files"])
+                self.assertIn("test", t["files"])
+                self.assertIn("healthz", "".join(t["files"].values()))
+            self.assertNotIn("template.json", t["files"])
+        self.assertIn("# guestbook", apps.fill(ts["python-web"]["files"]["README.md"], "guestbook", "Sign it."))
+
+    def test_an_apps_cookie_is_for_its_own_name(self):
+        self.assertEqual(apps.strip_cookie_domain("sid=1; Path=/; Domain=example.com; HttpOnly"), "sid=1; Path=/; HttpOnly")
+        self.assertEqual(apps.strip_cookie_domain("sid=1"), "sid=1")
 
 
 if __name__ == "__main__":

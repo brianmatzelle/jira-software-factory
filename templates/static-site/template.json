@@ -1,0 +1,1 @@
+{"description": "a static site: HTML, CSS and plain JavaScript in public/, no server code; served at its own address, redeployed on every merge", "app": true}

@@ -11,7 +11,7 @@ The model writes configuration. It is never asked anything when a ticket arrives
 import json
 import threading
 
-from . import intake, policy as policymod, sosa as sosamod
+from . import apps as appsmod, intake, policy as policymod, sosa as sosamod
 from .db import J, LIVE
 
 
@@ -22,7 +22,9 @@ def box_name(fid):
 def state_for(db, fac, cfg):
     """What the orchestrator is shown: the factory as the database has it right now."""
     fid = fac["id"]
-    repos = db.q("SELECT name, description FROM repos WHERE factory_id = %s ORDER BY name", fid)
+    repos = db.q("SELECT p.name, p.description, 'https://' || a.host AS served_at, a.state AS deploy_state FROM repos p "
+                 "LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name WHERE p.factory_id = %s ORDER BY p.name", fid)
+    serves = bool((cfg.get("apps") or {}).get("domain"))
     issues = db.q("SELECT key, project, type, summary, labels, components, status FROM issues WHERE factory_id = %s ORDER BY updated_at DESC LIMIT 400", fid)
     facets = {"projects": {}, "components": {}, "labels": {}, "types": {}, "statuses": {}}
     for i in issues:
@@ -41,6 +43,8 @@ def state_for(db, fac, cfg):
     live = db.q("SELECT r.id, i.key, r.repo, r.state, r.group_key, r.box FROM runs r JOIN issues i ON i.id = r.issue_id "
                 "WHERE r.factory_id = %s AND r.state = ANY(%s) ORDER BY r.id", fid, list(LIVE) + ["queued"])
     return {"factory": {"id": fid, "name": fac["name"]}, "repos": repos,
+            "templates": [{"name": t["name"], "description": t["description"], "served": t["app"]}
+                          for t in appsmod.templates().values() if serves or not t["app"]],
             "jira": {"seen": facets, "tickets_seen": len(issues), "recent_tickets": recent},
             "policy": fac["policy"], "policy_version": fac["policy_version"],
             "runs_under_way_or_queued": live,
@@ -48,9 +52,10 @@ def state_for(db, fac, cfg):
 
 
 class Chat:
-    def __init__(self, cfg, db, sosa):
-        self.cfg, self.db, self.sosa = cfg, db, sosa
+    def __init__(self, cfg, db, sosa, make_repo=None):
+        self.cfg, self.db, self.sosa, self.make_repo = cfg, db, sosa, make_repo
         self.busy, self.mu = set(), threading.Lock()
+        self.current = set()         # orchestrator VMs known to hold this hub's version of the stack's tools
 
     def ensure_box(self, fid, send=lambda ev: None):
         """The factory's orchestrator VM, running. Made on first use; woken when asleep."""
@@ -62,6 +67,9 @@ class Chat:
         elif not b.get("running"):
             send({"type": "status", "text": "waking your orchestrator"})
             self.sosa.start(name)
+        if b is not None and name not in self.current:     # a VM made before the stack last changed still has its old tools
+            self.sosa.push(name)
+        self.current.add(name)
         return name
 
     def warm(self, fid):
@@ -100,6 +108,7 @@ class Chat:
             state = state_for(self.db, fac, self.cfg)
             self.sosa.put(name, "/srv/factory/state.json", json.dumps(state, indent=1, default=str), "0644", "sosa")
             self.sosa.put(name, "/srv/factory/policy.json", json.dumps(fac["policy"], indent=2), "0644", "sosa")
+            self.sosa.put(name, "/srv/factory/requests.json", "[]", "0644", "sosa")
             send({"type": "status", "text": ""})
             parts, final = [], None
             for ev in self.sosa.turn(name, text, who="the owner", role="owner", channel="chat"):
@@ -131,8 +140,23 @@ class Chat:
             send({"type": "end"})
 
     def after(self, fac, name, send):
-        """The policy the agent left in its box: applied when it is well formed and different, refused otherwise."""
+        """What the agent left in its box. First the repositories it asked for, made by the same code the API uses
+        (so the same checks and limits); then the policy: applied when it is well formed and different, refused
+        otherwise. A route to a repository that could not be made is refused with it."""
         fid = fac["id"]
+        try:
+            asked = json.loads(self.sosa.sh(name, "cat /srv/factory/requests.json 2>/dev/null || echo '[]'", user="sosa", timeout=20))
+        except (sosamod.SosaError, ValueError):
+            asked = []
+        for r in (asked if isinstance(asked, list) else [])[:5]:
+            if not isinstance(r, dict) or not self.make_repo:
+                continue
+            try:
+                made = self.make_repo(fac, {"name": r.get("name"), "description": r.get("description"), "template": r.get("template")})
+                self.add(fid, "system", {"text": f"Repository {made['name']} was made" + (f" from the {made['template']} template" if made["template"] else "")
+                                                 + (f". It is being deployed to {made['url']} (a minute the first time), and every merge will be." if made["url"] else ".")}, send)
+            except Exception as e:  # noqa: BLE001  refused (a name taken, a limit) or the git VM is away: said, and the turn goes on
+                self.add(fid, "system", {"text": f"The repository {str(r.get('name'))[:60]!r} wasn't made: {getattr(e, 'message', None) or e}"}, send)
         try:
             got = json.loads(self.sosa.sh(name, "cat /srv/factory/policy.json", user="sosa", timeout=20))
         except (sosamod.SosaError, ValueError) as e:
