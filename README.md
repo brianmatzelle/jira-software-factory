@@ -89,26 +89,32 @@ Tables ([`factory/db.py`](factory/db.py)):
 | `issues` | the ticket as last seen | `UNIQUE (factory_id, key)`; `seen_at` guards against stale events |
 | `runs` | state, repo, branch, VMs, merge request, rounds, cancel flag, lease, cost | `UNIQUE (issue_id) WHERE state NOT IN (terminal)` |
 | `run_events` | the Run's trace, append-only | `PRIMARY KEY (run_id, seq)`, seq gapless per run |
+| `apps` | a served app: its address, the commit wanted and the commit live, state, lease | `PRIMARY KEY (factory_id, repo)`; `host` unique |
 | `chat` | the conversation with the orchestrator | |
 
 Run states: `queued → provisioning → coding ⇄ reviewing → merging → merged`, or `failed` / `cancelled` from any.
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-API (all under `Authorization: Bearer <factory token>` except the webhook and sign-up):
+API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up and `GET /health`):
 
 | | |
 | --- | --- |
 | `POST /v1/factories {name, invite}` | make a factory (`invite` is the sign-up password) → `{id, token, webhook_url, webhook_secret}`; `/join` is the page for it |
-| `POST /v1/repos {name, description, demo?, import_url?}` | a repository on the git VM |
+| `GET /v1/factory` | the factory as its page shows it: repositories, templates, policy, Jira connection, capacity |
+| `PUT /v1/factory/jira {site, email, token, done_transition?}` | connect Jira for writing back (checked against the site), or disconnect |
+| `POST /v1/repos {name, description, template?, import_url?, demo?}` | a repository on the git VM: from a template (the page always names one), imported, the demo library, or empty |
+| `GET /v1/apps`, `POST /v1/apps/{repo}/deploy` | served apps and their state; deploy the base branch's head again (202) |
 | `GET/PUT /v1/policy` | the routing policy by hand |
-| `POST /v1/chat {text}` | talk to the orchestrator (NDJSON stream) |
+| `GET /v1/chat`, `POST /v1/chat {text}` | the conversation with the orchestrator; say something (NDJSON stream) |
 | `GET /v1/issues`, `GET /v1/issues/{key}` | Issues with their Runs |
 | `POST /v1/issues/{key}/runs` | a new Run (retry): 201, or 409 if one is under way |
 | `GET /v1/runs/{id}` | state, queue position and what it is waiting for, VM, merge request, cost |
 | `GET /v1/runs/{id}/events?after=N` | the trace, paged |
 | `GET /v1/runs/{id}/stream` | the trace, live (SSE, resumable) |
 | `POST /v1/runs/{id}/cancel` | 202: sets `cancel_requested` |
+| `GET /v1/stream` | the factory's board, live (SSE): what the page redraws from |
+| `GET /v1/deliveries` | the last 50 webhooks and what each did |
 
 **Cancellation** is a flag on the Run's row. A queued Run is cancelled at once. For a Run under way, Postgres
 `NOTIFY` tells the hub driving it, which stops the agent's turn in the VM; the driver also checks the flag before
@@ -117,9 +123,9 @@ every step, so a missed notification only delays it. Either way the work so far 
 ## 3. Compute
 
 **Declared, not scripted.** [`factory.yaml`](factory.yaml) names the orchestrator, two long-lived service VMs
-(`db`, `git`), three kinds of agent VM with their sizes, and the capacity. `bin/factory up` renders the five stacks
-in [`stacks/`](stacks/), bakes an image for each (about 80 s, once), creates the service VMs, makes the database
-role and schema, and makes the hub's account on the forge. It is idempotent.
+(`db`, `git`), three kinds of agent VM and the app VM with their sizes, and the capacity. `bin/factory up` renders
+the six stacks in [`stacks/`](stacks/), bakes an image for each (about 80 s, once), creates the service VMs, makes
+the database role and schema, and makes the hub's account on the forge. It is idempotent.
 
 **Isolation.** An Agent Instance is a cloud-hypervisor microVM with no network interface. Its only openings are
 vsock sockets to the host: turns in, the model through a relay that holds the key, and an egress proxy that allows
@@ -295,14 +301,16 @@ systemctl --user enable --now factory-hub cloudflared-factory
 ```
 
 Then give someone `/join` and the password (`bin/factory invite`, or `bin/factory invite --set ...`): they name a
-factory and get its key, and its orchestrator VM is made at once. In the factory: add a repository, paste the webhook URL and secret into
-Jira (Settings → System → WebHooks, issue created and updated), and tell the orchestrator how to route.
+factory and get its key, and its orchestrator VM is made at once. In the factory: add a repository from a template,
+paste the webhook URL and secret into Jira (Settings → System → WebHooks, issue created and updated), and tell the
+orchestrator how to route.
 
-Without a Jira site, `bin/factory emit URL SECRET KEY --summary ... [--twice]` sends a webhook shaped and signed as
-Jira Cloud's.
+`bin/factory status` lists the factory's VMs and whether each is running. Without a Jira site,
+`bin/factory emit URL SECRET KEY --summary ... [--twice]` sends a webhook shaped and signed as Jira Cloud's.
 
 ```sh
-python3 -m unittest discover -s tests -v      # the signature, the payload, the policy, app names and templates
+# the signature, the payload, the policy, Jira transitions, forge accounts, app names, templates, cookies
+python3 -m unittest discover -s tests -v      # the app tests are skipped where PyYAML isn't installed
 ```
 
 ## Layout
@@ -310,10 +318,12 @@ python3 -m unittest discover -s tests -v      # the signature, the payload, the 
 ```
 factory.yaml            the topology
 factory/                the hub: hub.py (HTTP), intake.py, engine.py (scheduler and steps), chat.py (orchestrator),
-                        apps.py (served apps), policy.py, db.py, forge.py, jira.py, sosa.py, up.py, cli.py
+                        apps.py (served apps), policy.py, db.py, forge.py, jira.py, sosa.py, config.py, up.py, cli.py
 stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator, app
+                        (_common/tools: fwd and mr, shared by the programmer and the reviewer)
 templates/              what a new repository can start from: python-web, static-site
 web/                    the page: connect Jira, repositories, the orchestrator, tickets, a Run live
 units/, deploy/         systemd user units and the one-time setup
-demo/seed/              a small repository for a demo factory
+demo/seed/              a small library a repository can start as (`POST /v1/repos {demo: true}`; not on the page)
+tests/                  unit tests: no VM, database or network needed
 ```
