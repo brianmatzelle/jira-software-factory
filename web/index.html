@@ -57,6 +57,15 @@
           </form>
           <p id="jira-error" class="error"></p>
         </details>
+        <div id="git-box" class="hidden">
+          <h2>Merge requests</h2>
+          <p class="muted">The git VM's own pages: code, merge requests, the reviewer's comments. Sign in there with this read-only account.</p>
+          <dl>
+            <dt>URL</dt><dd><a id="git-url" target="_blank" rel="noopener"></a></dd>
+            <dt>User</dt><dd><code id="git-user"></code></dd>
+            <dt>Password</dt><dd><code id="git-pass"></code></dd>
+          </dl>
+        </div>
         <h2>Repositories</h2>
         <ul id="repos" class="plain"></ul>
         <form id="repo-form" class="row">

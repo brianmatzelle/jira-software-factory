@@ -238,8 +238,9 @@ class Engine:
         if not c.ok:
             return
         try:
-            # the git VM isn't public, so the comment names the merge request and links the run's trace instead
-            mr = f"merge request !{run['pr_number']} in {run['repo']}" if run["pr_number"] else None
+            # the merge request (its page on the forge needs the factory's sign-in) and the run's trace
+            pub = (self.cfg["services"]["git"].get("public_url") or "").rstrip("/")
+            mr = f"merge request !{run['pr_number']} in {run['repo']}" + (f" ({pub}{run['pr_url']})" if pub and run["pr_url"] else "") if run["pr_number"] else None
             where = f"{self.cfg['hub']['public_url']}/ (run {run['id']})"
             if run["state"] == "merged":
                 c.comment(run["issue_key"], f"The factory merged this: {mr}, after {run['rounds']} round(s) of requested changes. Trace: {where}")

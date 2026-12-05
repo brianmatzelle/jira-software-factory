@@ -31,6 +31,7 @@ services:                          # long-lived VMs, made in this order, never i
     disk: 20G
     port: 3000
     host_port: 18408
+    public_url: https://factory-git.starting.cc   # the forge's pages, through the tunnel; sign-in required
 
 agents:                            # VMs made on demand
   orchestrator:                    # one per factory: the agent you tell how tickets map to repos and VMs

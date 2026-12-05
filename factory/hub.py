@@ -106,6 +106,7 @@ class Hub:
         self.db = dbmod.DB(dsn, size=16)
         self.db.migrate()
         self.sosa = sosamod.Daemon(cfg["sosa"]["home"])
+        self.git_public = (cfg["services"]["git"].get("public_url") or "").rstrip("/")
         self.forge = forgemod.Forge(config.forge_url(cfg), json.loads(fj)["token"])
         self.forge_admin = json.loads(fj)["admin"]
         self.bus = Bus()
@@ -174,7 +175,18 @@ class Hub:
         live = self.db.one("SELECT count(*) AS n FROM runs WHERE state = ANY(%s)", list(LIVE))["n"]
         queued = self.db.one("SELECT count(*) AS n FROM runs WHERE state = 'queued'")["n"]
         j = fac["jira"] or {}
-        return {"id": fid, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
+        git = None
+        if self.git_public:                       # a read-only sign-in for the forge's pages, made the first time it's asked for
+            fg = fac["forge"]
+            if not fg.get("view"):
+                try:
+                    fg["view"] = {"user": f"{fid}-view", "password": self.forge.make_viewer(fg["org"], f"{fid}-view")}
+                    self.db.q("UPDATE factories SET forge = %s WHERE id = %s", J(fg), fid)
+                except forgemod.ForgeError as e:
+                    log(f"factory {fid}: no viewer account ({e})")
+            if fg.get("view"):
+                git = {"url": f"{self.git_public}/{fg['org']}", "user": fg["view"]["user"], "password": fg["view"]["password"]}
+        return {"id": fid, "git": git, "git_url": self.git_public, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
                 "repos": self.db.q("SELECT name, description, forge_path, base FROM repos WHERE factory_id = %s ORDER BY name", fid),
                 "policy": fac["policy"], "policy_version": fac["policy_version"],
                 "jira": {"site": j.get("site"), "email": j.get("email"), "connected": bool(j.get("token")), "done_transition": j.get("done_transition")},

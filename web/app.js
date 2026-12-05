@@ -67,6 +67,9 @@ function renderFactory() {
   const ul = $('repos'); ul.replaceChildren();
   for (const r of factory.repos) { const li = el('li'); li.append(el('strong', null, r.name), el('span', 'muted', r.description ? '  ' + r.description : '')); ul.append(li); }
   if (!factory.repos.length) ul.append(el('li', 'muted', 'None yet. Add one so tickets have somewhere to go.'));
+  const g = factory.git;
+  $('git-box').classList.toggle('hidden', !g);
+  if (g) { $('git-url').textContent = g.url; $('git-url').href = g.url; $('git-user').textContent = g.user; $('git-pass').textContent = g.password; }
   const j = factory.jira || {};
   $('jira-state').textContent = j.connected ? `on, as ${j.email}` + (j.done_transition ? `, merged tickets go to ${j.done_transition}` : '') : 'off';
   if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
@@ -176,6 +179,7 @@ async function runMeta() {
     $('run-meta').textContent = [`state: ${r.state}`, r.queue_position ? `queue position ${r.queue_position}, waiting for ${r.waiting_for}` : '',
       `repo: ${r.repo}`, `branch: ${r.branch}`, r.box ? `VM: ${r.box}` : '', r.pr_number ? `merge request !${r.pr_number}` : '',
       r.rounds ? `review rounds: ${r.rounds}` : '', Number(r.cost_usd) ? `$${Number(r.cost_usd).toFixed(2)}` : '', r.error ? `error: ${r.error}` : ''].filter(Boolean).join('  ·  ');
+    if (r.pr_url && factory.git_url) { const a = el('a', null, ' open merge request !' + r.pr_number); a.href = factory.git_url + r.pr_url; a.target = '_blank'; a.rel = 'noopener'; $('run-meta').append(a); }
   } catch (e) { $('run-meta').textContent = e.message; }
 }
 function traceEvent(kind, d) {

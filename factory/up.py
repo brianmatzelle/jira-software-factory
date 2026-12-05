@@ -28,6 +28,7 @@ def render_stacks(cfg):
     """stacks/<dir> -> <hub home>/stacks/<name>, with the yaml's addresses in place of @PLACEHOLDERS@."""
     src, out = os.path.join(config.REPO, "stacks"), config.home_file(cfg, "stacks")
     subs = {"@FORGE_UPSTREAM@": f"127.0.0.1:{cfg['services']['git']['host_port']}",
+            "@FORGE_ROOT_URL@": forge_root(cfg),
             "@FORGEJO_VERSION@": str(cfg.get("forgejo_version") or "15.0.12")}
     paths = {}
     for name, d in STACK_DIRS.items():
@@ -114,8 +115,25 @@ def ensure_database(cfg, d):
     say("database: schema in place")
 
 
+def forge_root(cfg):
+    return (cfg["services"]["git"].get("public_url") or "http://127.0.0.1:3000").rstrip("/") + "/"
+
+
+def ensure_root_url(cfg, d):
+    """The forge's ROOT_URL is the address people see its pages at. A box's settings are its own, so a change in
+    the yaml is put in place here, and the box restarted once. Agents still reach it at 127.0.0.1:3000 in their VMs."""
+    box, want = cfg["services"]["git"]["box"], forge_root(cfg)
+    have = d.sh(box, "sed -n 's/^ROOT_URL = //p' /srv/forge/app.ini", user="sosa", timeout=30).strip()
+    if have == want:
+        return
+    d.sh(box, f"sed -i 's|^ROOT_URL = .*|ROOT_URL = {want}|' /srv/forge/app.ini", user="sosa", timeout=30)
+    d.stop(box); d.start(box)
+    say(f"git: its pages are now at {want}")
+
+
 def ensure_forge(cfg, d):
     s = cfg["services"]["git"]
+    ensure_root_url(cfg, d)
     if config.read_secret(cfg, "forge.json"):
         return say("git: the hub's account is already there")
     fj = "/opt/sosa/stack/tools/fj"

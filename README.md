@@ -232,6 +232,9 @@ programmer's token cannot submit a verdict.
   real site for the comment; the transition has not been.
 - **The hub polls the forge** after each step instead of taking its webhooks, so a person's review on a merge
   request is not yet an input to a Run.
+- **The forge's pages are public behind its sign-in** (`services.git.public_url`, a second hostname on the same
+  tunnel). Each factory gets a read-only account for them, shown on its page; registration is off and nothing is
+  visible without signing in. That account's password is one more plain column.
 - **Secrets at rest** (webhook secrets, the forge bots' tokens, a Jira API token) are plain columns in the db VM.
 - **Agents have no package registry.** The programmer's egress is the git VM only; a repository whose build fetches
   dependencies needs its registry named in the stack.

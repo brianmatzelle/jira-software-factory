@@ -18,7 +18,7 @@ WORK_PATH = $W
 
 [server]
 HTTP_ADDR = 127.0.0.1
-ROOT_URL = http://127.0.0.1:3000/
+ROOT_URL = @FORGE_ROOT_URL@
 DISABLE_SSH = true
 OFFLINE_MODE = true
 LANDING_PAGE = explore

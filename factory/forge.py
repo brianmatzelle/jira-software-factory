@@ -68,6 +68,22 @@ class Forge:
                         basic=(name, pw))
         return got["sha1"]
 
+    def make_viewer(self, org, name):
+        """A person's sign-in for the forge's pages: read-only on everything in the org -> its password."""
+        pw = secrets.token_urlsafe(12)
+        try:
+            self.call("POST", "/admin/users", {"username": name, "email": f"{name}@factory.invalid", "password": pw, "must_change_password": False})
+        except ForgeError as e:
+            if e.status not in (409, 422):
+                raise
+            self.call("PATCH", f"/admin/users/{name}", {"login_name": name, "source_id": 0, "password": pw, "must_change_password": False})
+        teams = self.call("GET", f"/orgs/{org}/teams")
+        team = next((t for t in teams if t["name"] == "viewers"), None) or self.call("POST", f"/orgs/{org}/teams", {
+            "name": "viewers", "permission": "read", "includes_all_repositories": True,
+            "units": ["repo.code", "repo.pulls", "repo.issues"]})
+        self.call("PUT", f"/teams/{team['id']}/members/{name}")
+        return pw
+
     def make_repo(self, org, name, description="", writers=()):
         r = self.call("POST", f"/orgs/{org}/repos", {"name": name, "description": description, "private": True,
                                                     "auto_init": True, "default_branch": "main"})
