@@ -11,7 +11,7 @@ This repository is a working answer to the design prompt, not a diagram of one. 
 
 Each row is a section below, with its tables, its failure cases and what was verified.
 
-| Step | Where it runs | The answer | When it fails |
+| Step | Where it runs | The answer | How failures are handled |
 | --- | --- | --- | --- |
 | [1. Receive the event](#1-receive-the-event) | The hub (one Python process) behind a Cloudflare tunnel; Postgres | Jira's HMAC over the raw body, checked per factory. One transaction: the delivery, the Issue, a queued Run. Then 200; nothing slow happens in the request. | A repeat hits a unique key and is answered from the first. No 2xx, and Jira retries. |
 | [2. API and data model](#2-api-and-data-model) | The hub; Postgres | Nine tables. Postgres is the authority for Issues and Runs, the git host for code. Cancellation is a flag on the Run's row. | One live Run per Issue is a partial unique index, so a race cannot make two. |
