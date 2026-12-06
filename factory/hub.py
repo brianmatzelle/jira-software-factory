@@ -50,7 +50,7 @@ import urllib.parse
 
 import psycopg
 
-from . import apps as appsmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, policy as policymod, sosa as sosamod
+from . import apps as appsmod, pending as pendingmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, policy as policymod, sosa as sosamod
 from .db import J, LIVE, TERMINAL
 
 WEB = os.path.join(config.REPO, "web")
@@ -124,6 +124,7 @@ class Hub:
         self.engine = enginemod.Engine(cfg, self.db, self.sosa, self.forge, self.apps)
         self.chat = chatmod.Chat(cfg, self.db, self.sosa, self.make_repo)
         self.wrong = {}
+        self.pending_cache = {}
         self.public = cfg["hub"]["public_url"].rstrip("/")
 
     def start(self):
@@ -187,6 +188,25 @@ class Hub:
         threading.Thread(target=self.chat.warm, args=(fid,), daemon=True).start()     # its orchestrator, ready before it's spoken to
         return {"id": fid, "name": name, "token": token, "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": secret}
 
+    def app_pending(self, fid, repo, path, base, live_sha):
+        """The merged tickets on the base branch that the running commit lacks; None if it can't be worked out."""
+        key = (fid, repo, live_sha)
+        hit = self.pending_cache.get(key)
+        if hit and time.time() - hit[0] < 5:
+            return hit[1]
+        try:
+            commits = self.forge.commits_between(path, live_sha, base)
+            runs = self.db.q(
+                "SELECT DISTINCT ON (i.key) i.key, r.id AS run, r.pr_number, r.pr_url, i.url AS issue_url FROM runs r JOIN issues i ON i.id = r.issue_id "
+                "WHERE r.factory_id = %s AND r.repo = %s AND r.state = 'merged' AND r.pr_number IS NOT NULL ORDER BY i.key, r.id DESC", fid, repo)
+            out = pendingmod.pending(commits, runs)
+        except (forgemod.ForgeError, psycopg.Error, OSError, KeyError, ValueError) as e:
+            log(f"factory {fid}: couldn't list what waits for Deploy ({e})")
+            out = None
+        self.pending_cache = {k: v for k, v in self.pending_cache.items() if time.time() - v[0] < 5}
+        self.pending_cache[key] = (time.time(), out)
+        return out
+
     def factory_view(self, fac):
         fid = fac["id"]
         live = self.db.one("SELECT count(*) AS n FROM runs WHERE state = ANY(%s)", list(LIVE))["n"]
@@ -212,11 +232,15 @@ class Hub:
                     log(f"factory {fid}: couldn't check the viewer account's name ({e})")
             if v:
                 git = {"url": f"{self.git_public}/{fg['org']}", "user": fg["view"]["user"], "password": fg["view"]["password"]}
+        repos = self.db.q(
+            "SELECT p.name, p.description, p.forge_path, p.base, a.host AS app_host, a.state AS app_state, a.error AS app_error, "
+            "a.live_sha AS app_live, a.dns AS app_dns, a.kind AS app_kind, a.auto AS app_auto FROM repos p LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name "
+            "WHERE p.factory_id = %s ORDER BY p.name", fid)
+        for r in repos:
+            if r["app_kind"] == "self" and r["app_live"]:
+                r["app_pending"] = self.app_pending(fid, r["name"], r["forge_path"], r["base"], r["app_live"])
         return {"id": fid, "git": git, "git_url": self.git_public, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
-                "repos": self.db.q(
-                    "SELECT p.name, p.description, p.forge_path, p.base, a.host AS app_host, a.state AS app_state, a.error AS app_error, "
-                    "a.live_sha AS app_live, a.dns AS app_dns, a.kind AS app_kind, a.auto AS app_auto FROM repos p LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name "
-                    "WHERE p.factory_id = %s ORDER BY p.name", fid),
+                "repos": repos,
                 "templates": [{"name": t["name"], "description": t["description"], "app": t["app"]} for t in appsmod.templates().values()
                               if self.apps.enabled or not t["app"]],
                 "policy": fac["policy"], "policy_version": fac["policy_version"],

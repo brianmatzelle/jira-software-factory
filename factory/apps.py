@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 
 from . import config, forge as forgemod, sosa as sosamod
+from .pending import pending  # noqa: F401  (also importable without PyYAML from factory.pending)
 
 TEMPLATES = os.path.join(config.REPO, "templates")
 MAX_ARCHIVE = 2_500_000          # bytes of .tar.gz: it goes into the VM through one exec

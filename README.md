@@ -280,7 +280,7 @@ This repository can be one of a factory's own. `bin/factory self FACTORY` pushes
 as `software-factory`, protects `main` like any other (the hub's own account may also push, for a fix made by
 hand), and makes it the one served app of kind `self`, at the hub's own address. From then a ticket routed to it
 is coded, reviewed and merged like any other, and the merge becomes the hub. `/health` names the commit the hub
-runs, which is how to see that a deploy took.
+runs, which is how to see that a deploy took. The factory's page lists the merged tickets waiting for a deploy, each linked to its ticket and merge request.
 
 - **Not by the hub.** An app's merge goes into a VM with nothing in it. This one becomes a host process that holds
   the DSN and the forge's admin token, and it restarts the thing that would report on it. So a second process

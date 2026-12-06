@@ -149,6 +149,11 @@ class Forge:
         """The commit a branch is at."""
         return self.call("GET", f"/repos/{path}/branches/{urllib.parse.quote(branch, safe='')}")["commit"]["id"]
 
+    def commits_between(self, path, base_sha, head):
+        """The commits on head that base_sha doesn't have, oldest first: [{"sha", "message"}]."""
+        d = self.call("GET", f"/repos/{path}/compare/{base_sha}...{urllib.parse.quote(head, safe='')}")
+        return [{"sha": c["sha"], "message": (c.get("commit") or {}).get("message", "")} for c in reversed(d.get("commits") or [])]
+
     def archive(self, path, sha):
         """The repository at a commit, as .tar.gz bytes (one top directory)."""
         return self.call("GET", f"/repos/{path}/archive/{sha}.tar.gz", binary=True, timeout=120)

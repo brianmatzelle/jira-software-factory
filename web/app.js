@@ -67,6 +67,22 @@ $('make-form').addEventListener('submit', async (e) => {
 });
 $('signout').addEventListener('click', () => { localStorage.removeItem('factory.token'); location.reload(); });
 
+// "Waiting for Deploy: KAN-11 (!4), KAN-12 (!5) and 1 other commit", each ticket and merge request a link when there is one to go to.
+function waitingLine(pend, auto, gitUrl) {
+  const span = el('span', 'muted'), shown = pend.tickets.slice(0, 8), more = pend.tickets.length - shown.length;
+  span.append('  ' + (auto ? 'Deploying: ' : 'Waiting for Deploy: '));
+  const link = (text, href) => { if (!href) return document.createTextNode(text); const a = el('a', null, text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; return a; };
+  const parts = shown.map((t) => {
+    const f = document.createDocumentFragment();
+    f.append(link(t.key, t.issue_url));
+    if (t.pr_number != null) { f.append(' ('); f.append(link('!' + t.pr_number, gitUrl && t.pr_url ? gitUrl + t.pr_url : null)); f.append(')'); }
+    return f;
+  });
+  if (more > 0) parts.push(`${more} more`);
+  if (pend.others) parts.push(pend.tickets.length ? `${pend.others} other commit${pend.others === 1 ? '' : 's'}` : `${pend.others} commit${pend.others === 1 ? '' : 's'}`);
+  parts.forEach((p, i) => { if (i) span.append(i === parts.length - 1 ? ' and ' : ', '); span.append(p); });
+  return span;
+}
 function renderFactory() {
   $('fac-name').textContent = factory.name;
   $('hook-url').textContent = factory.webhook_url; $('hook-secret').textContent = factory.webhook_secret;
@@ -79,8 +95,14 @@ function renderFactory() {
       const line = el('div', 'app'), a = el('a', null, r.app_host); a.href = 'https://' + r.app_host; a.target = '_blank'; a.rel = 'noopener';
       const st = r.app_state === 'live' ? 'live' : r.app_state === 'failed' ? 'failed' : 'deploying';
       line.append(a, el('span', 'badge ' + (st === 'live' ? 'merged' : st === 'failed' ? 'failed' : 'coding'), st + (r.app_live ? ' · ' + r.app_live.slice(0, 7) : '')));
-      if (r.app_kind === 'self') line.append(el('span', 'muted', r.app_auto ? '  this factory: a merge restarts it' : '  this factory: a merge waits for Deploy'));
-      if (st === 'failed' || (r.app_kind === 'self' && st === 'live')) {
+      const pend = r.app_kind === 'self' ? r.app_pending : null;
+      const waiting = pend && (pend.tickets.length || pend.others);
+      if (r.app_kind === 'self') {
+        if (pend && !waiting) line.append(el('span', 'muted', '  this factory: up to date'));
+        else if (waiting) line.append(waitingLine(pend, r.app_auto, factory.git_url));
+        else line.append(el('span', 'muted', r.app_auto ? '  this factory: a merge restarts it' : '  this factory: a merge waits for Deploy'));
+      }
+      if (st === 'failed' || (r.app_kind === 'self' && st === 'live' && (!pend || (waiting && !r.app_auto)))) {
         const b = el('button', 'quiet', st === 'failed' ? 'Deploy again' : 'Deploy main');
         b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', `/v1/apps/${encodeURIComponent(r.name)}/deploy`); } catch (e) { $('repo-error').textContent = e.message; } refreshFactory(); });
         line.append(b, el('div', 'muted', r.app_error || ''));

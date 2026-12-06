@@ -226,6 +226,49 @@ class Account(unittest.TestCase):
         self.assertIsNone(f.account(name="gone"))
 
 
+class Pending(unittest.TestCase):
+    RUNS = [{"key": "KAN-10", "run": 3, "pr_number": 3, "pr_url": "/o/r/pulls/3", "issue_url": "http://j/KAN-10"},
+            {"key": "KAN-1", "run": 1, "pr_number": 1, "pr_url": "/o/r/pulls/1", "issue_url": None},
+            {"key": "KAN-11", "run": 4, "pr_number": 4, "pr_url": "/o/r/pulls/4", "issue_url": None}]
+
+    def pending(self, msgs, runs=None):
+        from factory.pending import pending
+        return pending([{"sha": f"s{i}", "message": m} for i, m in enumerate(msgs)], self.RUNS if runs is None else runs)
+
+    def test_two_tickets_and_one_by_hand(self):
+        p = self.pending(["KAN-10: a (!3)\n", "fix by hand\n", "KAN-11: b (!4)\n"])
+        self.assertEqual([t["key"] for t in p["tickets"]], ["KAN-10", "KAN-11"])
+        self.assertEqual(p["tickets"][0]["sha"], "s0")
+        self.assertEqual(p["others"], 1)
+
+    def test_a_cut_title_still_matches(self):
+        self.assertEqual(self.pending(["KAN-11: " + "x" * 240])["tickets"][0]["key"], "KAN-11")
+
+    def test_keys_do_not_match_by_prefix(self):
+        p = self.pending(["KAN-10: a\n"], [self.RUNS[1]])
+        self.assertEqual((p["tickets"], p["others"]), ([], 1))
+        p = self.pending(["KAN-1: a\n"], [self.RUNS[0]])
+        self.assertEqual((p["tickets"], p["others"]), ([], 1))
+
+    def test_newest_run_of_a_ticket(self):
+        runs = [{**self.RUNS[0], "run": 2, "pr_number": 2}, self.RUNS[0]]
+        self.assertEqual(self.pending(["KAN-10: a\n"], runs)["tickets"][0]["pr_number"], 3)
+
+    def test_nothing(self):
+        self.assertEqual(self.pending([]), {"tickets": [], "others": 0})
+
+    def test_commits_between_is_oldest_first(self):
+        from factory import forge as forgemod
+        f = forgemod.Forge("http://forge.invalid", "t")
+        seen = []
+        def call(method, path, *a, **k):
+            seen.append(path)
+            return {"total_commits": 2, "commits": [{"sha": "b", "commit": {"message": "KAN-2: y\n"}}, {"sha": "a", "commit": {"message": "KAN-1: x\n"}}]}
+        f.call = call
+        self.assertEqual(f.commits_between("o/r", "live", "main"), [{"sha": "a", "message": "KAN-1: x\n"}, {"sha": "b", "message": "KAN-2: y\n"}])
+        self.assertEqual(seen, ["/repos/o/r/compare/live...main"])
+
+
 @unittest.skipIf(apps is None, "PyYAML isn't installed here")
 class Apps(unittest.TestCase):
     def test_an_address_is_one_label_and_unique_per_repository(self):
