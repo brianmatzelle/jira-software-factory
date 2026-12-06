@@ -53,6 +53,32 @@ class Parse(unittest.TestCase):
         self.assertEqual((ev["issue"]["labels"], ev["issue"]["components"], ev["issue"]["status"]), (["factory"], ["api"], "In Progress"))
         self.assertTrue(ev["issue"]["url"].endswith("/browse/PAY-7"))
 
+    def _ev(self, snapshot, items=None):
+        p = {"webhookEvent": "jira:issue_updated", "issue": {"key": "A-1", "fields": {"status": {"name": snapshot}}}}
+        if items is not None:
+            p["changelog"] = {"items": items}
+        return jira.parse(p)
+
+    def test_changelog_beats_a_stale_snapshot(self):
+        ev = self._ev("To Do", [{"field": "status", "fieldId": "status", "fromString": "To Do", "toString": "In Progress"}])
+        self.assertEqual((ev["issue"]["status"], ev["status_to"], ev["status_from"]), ("In Progress", "In Progress", "To Do"))
+
+    def test_created_event_capital_status(self):
+        ev = self._ev("To Do", [{"field": "Status", "fieldId": "status", "toString": "To Do"}])
+        self.assertEqual((ev["issue"]["status"], ev["status_to"]), ("To Do", "To Do"))
+
+    def test_status_found_without_field_id(self):
+        ev = self._ev("To Do", [{"field": "Status", "fromString": "To Do", "toString": "In Progress"}])
+        self.assertEqual((ev["issue"]["status"], ev["status_to"]), ("In Progress", "In Progress"))
+
+    def test_no_changelog_uses_snapshot(self):
+        ev = self._ev("Done")
+        self.assertEqual((ev["issue"]["status"], ev["status_to"]), ("Done", None))
+
+    def test_other_fields_only_uses_snapshot(self):
+        ev = self._ev("Done", [{"field": "summary", "fieldId": "summary", "fromString": "a", "toString": "b"}])
+        self.assertEqual((ev["issue"]["status"], ev["status_to"]), ("Done", None))
+
     def test_no_issue(self):
         self.assertIsNone(jira.parse({"webhookEvent": "project_created"}))
         self.assertIsNone(jira.parse([]))

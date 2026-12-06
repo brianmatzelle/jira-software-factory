@@ -46,6 +46,15 @@ def _text(v):
     return ""
 
 
+def _is_status(item):
+    """A changelog item for the status field: by fieldId, or without one by field name, any case (created sends "Status")."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("fieldId"):
+        return item["fieldId"] == "status"
+    return str(item.get("field") or "").lower() == "status"
+
+
 def parse(payload):
     """-> {"event", "at", "issue": {...}, "status_to", "status_from"} or None when the payload carries no issue.
     Only what the factory uses, by name; everything else in the payload is kept in the delivery row as it came."""
@@ -58,7 +67,7 @@ def parse(payload):
         site = issue["self"].split("/rest/")[0]
     to = frm = None
     for item in (payload.get("changelog") or {}).get("items") or []:
-        if item.get("field") == "status":
+        if _is_status(item):
             to, frm = item.get("toString"), item.get("fromString")
     return {
         "event": payload.get("webhookEvent") or "",
@@ -72,7 +81,8 @@ def parse(payload):
             "description": _text(f.get("description")).strip()[:20000],
             "labels": [str(x) for x in f.get("labels") or []][:50],
             "components": [str(c.get("name")) for c in f.get("components") or [] if isinstance(c, dict)][:50],
-            "status": (f.get("status") or {}).get("name"),
+            # the changelog is the event; the snapshot of the ticket may be older than it
+            "status": to if to is not None else (f.get("status") or {}).get("name"),
             "url": f"{site}/browse/{issue['key']}" if site else None,
         },
     }
