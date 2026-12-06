@@ -276,5 +276,21 @@ class SelfDeploy(unittest.TestCase):
         self.assertEqual(sent[1]["merge_whitelist_usernames"], ["factory"])
 
 
+class Help(unittest.TestCase):
+    def test_help_prints_usage_and_exits_zero(self):
+        import contextlib
+        import io
+        from factory import cli
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["help"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), cli.__doc__.strip())
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            cli.main([])
+        self.assertEqual(out.getvalue(), out2.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

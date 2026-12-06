@@ -17,14 +17,13 @@
 import argparse
 import sys
 
-from . import config
 
-
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(prog="factory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     u = sub.add_parser("up")
     u.add_argument("--rebake", action="append", default=[])
+    sub.add_parser("help")
     sub.add_parser("status")
     sub.add_parser("serve")
     iv = sub.add_parser("invite")
@@ -48,13 +47,14 @@ def main():
     e.add_argument("--components", default="")
     e.add_argument("--twice", action="store_true")
     e.add_argument("--id")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.cmd in (None, "help"):
         print(__doc__.strip())
         return 0
     if a.cmd == "emit":
         from . import jira
         return jira.emit(a)
+    from . import config  # needs PyYAML, which help doesn't
     cfg = config.load()
     if a.cmd == "up":
         from . import up
