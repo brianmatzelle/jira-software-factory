@@ -48,7 +48,9 @@ async function sse(path, headers, on, signal) {
 // -- signing in
 function show(signedIn) { $('signin').classList.toggle('hidden', signedIn); $('app').classList.toggle('hidden', !signedIn); }
 async function open() {
-  try { factory = await api('GET', '/v1/factory'); } catch (e) { token = ''; localStorage.removeItem('factory.token'); show(false); if (e.status !== 401) $('signin-error').textContent = e.message; return; }
+  try { factory = await api('GET', '/v1/factory'); }
+  // only the hub's own refusal forgets the key: a read cut short (a reload, the network, a restart of the hub) keeps it for the next try
+  catch (e) { if (e.status === 401) { token = ''; localStorage.removeItem('factory.token'); } show(false); if (e.status !== 401) $('signin-error').textContent = e.message + ' (the key is kept: reload to try again)'; return; }
   show(true); renderFactory(); loadChat(); loadBoard(); watchBoard(); openHashRun();
 }
 // -- a run named in the address: #run=<id>
