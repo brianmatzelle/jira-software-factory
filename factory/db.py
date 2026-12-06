@@ -152,6 +152,10 @@ CREATE TABLE IF NOT EXISTS chat (
 ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch      text;
 ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch_note text;
 ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch_at   timestamptz;
+-- One app may be the hub itself (kind 'self': selfdeploy.py deploys it, onto the host). auto: a merge sets want_sha;
+-- off, the owner asks for each deploy.
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS kind text    NOT NULL DEFAULT 'vm';
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS auto boolean NOT NULL DEFAULT true;
 """
 
 

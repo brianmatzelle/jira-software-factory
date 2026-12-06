@@ -14,6 +14,8 @@ Every step looks at what is already true, so a hub that dies part way is picked 
 row's lease lapsed. Requests reach an app through the hub: one DNS record per app points its name at the
 factory's tunnel, and the hub passes anything for that name to the VM's port (hub.py, `proxy`).
 
+One row may be of kind 'self': the hub's own repository. Nothing here touches it; selfdeploy.py deploys it.
+
 The contract a repository keeps to be served is in its template's README: `sh run` listens on $PORT,
 GET /healthz answers 200, `sh test` passes, and nothing is fetched from the network.
 """
@@ -154,7 +156,7 @@ class Apps:
             try:
                 rows = self.db.q(
                     "UPDATE apps SET lease_owner = %s, lease_expires = now() + interval '10 minutes' "
-                    "WHERE want_sha IS NOT NULL AND want_sha IS DISTINCT FROM live_sha AND state <> 'failed' "
+                    "WHERE kind = 'vm' AND want_sha IS NOT NULL AND want_sha IS DISTINCT FROM live_sha AND state <> 'failed' "
                     "AND (lease_expires IS NULL OR lease_expires < now()) RETURNING *", self.me)
                 for app in rows:
                     threading.Thread(target=self.one, args=(app,), daemon=True, name=f"deploy-{app['box']}").start()
@@ -241,7 +243,7 @@ echo {sha} > /srv/releases/want
     def check(self):
         """Apps that should be up: a VM that stopped is started, one that is gone is deployed again, and a DNS
         record that wasn't made is tried again (three times in all)."""
-        for app in self.db.q("SELECT * FROM apps WHERE live_sha IS NOT NULL AND lease_owner IS NULL"):
+        for app in self.db.q("SELECT * FROM apps WHERE kind = 'vm' AND live_sha IS NOT NULL AND lease_owner IS NULL"):
             try:
                 b = self.sosa.box(app["box"])
                 if b is None:
@@ -251,7 +253,7 @@ echo {sha} > /srv/releases/want
                     self.sosa.start(app["box"])
             except sosamod.SosaError as e:
                 log(f"app {app['factory_id']}/{app['repo']}: {e}")
-        for app in self.db.q("SELECT factory_id, repo, host FROM apps WHERE dns IS DISTINCT FROM 'ok' AND dns_tries BETWEEN 1 AND 2"):
+        for app in self.db.q("SELECT factory_id, repo, host FROM apps WHERE kind = 'vm' AND dns IS DISTINCT FROM 'ok' AND dns_tries BETWEEN 1 AND 2"):
             self.dns(app["factory_id"], app["repo"], app["host"])
 
     # ------------------------------------------------------------------ its name

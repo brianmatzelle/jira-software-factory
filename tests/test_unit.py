@@ -2,6 +2,7 @@
 
     python3 -m unittest discover -s tests -v
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -246,6 +247,33 @@ class Apps(unittest.TestCase):
     def test_an_apps_cookie_is_for_its_own_name(self):
         self.assertEqual(apps.strip_cookie_domain("sid=1; Path=/; Domain=example.com; HttpOnly"), "sid=1; Path=/; HttpOnly")
         self.assertEqual(apps.strip_cookie_domain("sid=1"), "sid=1")
+
+
+@unittest.skipIf(apps is None, "PyYAML isn't installed here")
+class SelfDeploy(unittest.TestCase):
+    def test_only_stacks_and_the_topology_mean_factory_up(self):
+        from factory import selfdeploy
+        self.assertTrue(selfdeploy.needs_up(["README.md", "stacks/programmer/brief.md"]))
+        self.assertTrue(selfdeploy.needs_up(["factory.yaml"]))
+        self.assertFalse(selfdeploy.needs_up(["factory/hub.py", "web/app.js", "tests/stacks/x", "docs/factory.yaml"]))
+
+    def test_the_forge_token_is_in_gits_environment_not_its_arguments(self):
+        from factory import selfdeploy
+        env = selfdeploy.git_env("factory", "t0ken")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.extraHeader")
+        self.assertEqual(base64.b64decode(env["GIT_CONFIG_VALUE_0"].split()[-1]).decode(), "factory:t0ken")
+
+    def test_a_pusher_is_named_only_when_asked_for(self):
+        from factory import forge as fg
+        sent = []
+        f = fg.Forge("http://forge.invalid", "t")
+        f.call = lambda method, path, body=None, **k: sent.append(body) or {}
+        f.protect("o/r", "main", "factory")
+        f.protect("o/r", "main", "factory", pushers=("factory",))
+        self.assertFalse(sent[0]["enable_push"])
+        self.assertNotIn("push_whitelist_usernames", sent[0])
+        self.assertEqual(sent[1]["push_whitelist_usernames"], ["factory"])
+        self.assertEqual(sent[1]["merge_whitelist_usernames"], ["factory"])
 
 
 if __name__ == "__main__":

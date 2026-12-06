@@ -61,6 +61,9 @@ apps:                              # a served web app: one VM per repository mad
   domain: starting.cc              # an app is at https://<repo>-<factory>.<domain>, through the hub
   cloudflared_config: ~/.cloudflared/factory-host.yml   # the tunnel each app's DNS record is pointed at
 
+self:                              # this repository as one of a factory's own (`factory self FACTORY`): merges deploy to this hub
+  mirror: origin                   # after a deploy, the commit is pushed to this remote of the host's checkout ("" for none)
+
 capacity:
   runs: 3                          # runs under way at once, across every factory; the rest wait in the queue
 

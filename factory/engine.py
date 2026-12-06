@@ -505,10 +505,19 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         run's trace says how that went. The run is merged whatever the deploy does; a version that won't come up
         leaves the one before it serving, and the app's row says why."""
         rid, fid, repo = run["id"], run["factory_id"], run["repo"]
-        app = self.apps and self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s", fid, repo)
+        app = self.apps and self.db.one("SELECT host, kind, auto FROM apps WHERE factory_id = %s AND repo = %s", fid, repo)
         if not app:
             return
         url = f"https://{app['host']}"
+        if app["kind"] == "self":       # this hub's own code: selfdeploy.py puts it in place and restarts the hub, so nothing waits here
+            if not app["auto"]:
+                return self.db.emit(rid, "status", {"text": f"merged. This is the factory's own code: 'Deploy' on the factory's page puts it on {url}"})
+            try:
+                sha = self.apps.want_head(fid, repo)
+            except forgemod.ForgeError as e:
+                return self.db.emit(rid, "status", {"text": f"the deploy to {url} wasn't started ({str(e)[:200]})"})
+            return self.db.emit(rid, "status", {"text": f"{sha[:10]} is to be deployed to {url}: its tests on the host, then the hub restarts on it. "
+                                                        "How that went is on the factory's page"})
         try:
             sha = self.apps.want_head(fid, repo)
         except forgemod.ForgeError as e:

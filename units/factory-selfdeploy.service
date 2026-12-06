@@ -1,0 +1,14 @@
+# The factory's own code, deployed onto this host when a factory develops it (`factory self FACTORY`): a merge is
+# tested, the checkout fast-forwarded, the hub restarted, and put back if it isn't healthy. A process of its own
+# so that it outlives the hub's restart. It exits after a deploy, and is started again on the new code.
+[Unit]
+Description=factory self-deploy: this hub's own repository, from the git VM onto the host (factory self-deploy)
+After=sosad-factory.service
+
+[Service]
+ExecStart=@REPO@/bin/factory self-deploy
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

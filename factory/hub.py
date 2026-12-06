@@ -214,7 +214,7 @@ class Hub:
         return {"id": fid, "git": git, "git_url": self.git_public, "name": fac["name"], "webhook_url": f"{self.public}/hooks/jira/{fid}", "webhook_secret": fac["webhook_secret"],
                 "repos": self.db.q(
                     "SELECT p.name, p.description, p.forge_path, p.base, a.host AS app_host, a.state AS app_state, a.error AS app_error, "
-                    "a.live_sha AS app_live, a.dns AS app_dns FROM repos p LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name "
+                    "a.live_sha AS app_live, a.dns AS app_dns, a.kind AS app_kind, a.auto AS app_auto FROM repos p LEFT JOIN apps a ON a.factory_id = p.factory_id AND a.repo = p.name "
                     "WHERE p.factory_id = %s ORDER BY p.name", fid),
                 "templates": [{"name": t["name"], "description": t["description"], "app": t["app"]} for t in appsmod.templates().values()
                               if self.apps.enabled or not t["app"]],
@@ -240,7 +240,7 @@ class Hub:
                 if not self.apps.enabled:
                     raise Refused(400, "template", "this host serves no apps (factory.yaml has no apps.domain)")
                 most = int(self.apps.a.get("per_factory") or 5)
-                if self.db.one("SELECT count(*) AS n FROM apps WHERE factory_id = %s", fac["id"])["n"] >= most:
+                if self.db.one("SELECT count(*) AS n FROM apps WHERE factory_id = %s AND kind = 'vm'", fac["id"])["n"] >= most:
                     raise Refused(409, "apps", f"a factory may have {most} served apps, and this one has them")
         writers = (fg["dev"]["user"], fg["rev"]["user"])
         try:
@@ -520,7 +520,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(201, {"ok": True, "repo": hub.make_repo(fac, self.body())})
         if p == ["v1", "apps"] and method == "GET":
             return self.reply(200, {"apps": db.q(
-                "SELECT repo, host, 'https://' || host AS url, state, want_sha, live_sha, error, dns, deployed_at FROM apps WHERE factory_id = %s ORDER BY repo", fid)})
+                "SELECT repo, host, 'https://' || host AS url, kind, auto, state, want_sha, live_sha, error, dns, deployed_at FROM apps WHERE factory_id = %s ORDER BY repo", fid)})
         if len(p) == 4 and p[:2] == ["v1", "apps"] and p[3] == "deploy" and method == "POST":
             self.took = True
             repo = urllib.parse.unquote(p[2])

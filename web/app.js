@@ -71,8 +71,9 @@ function renderFactory() {
       const line = el('div', 'app'), a = el('a', null, r.app_host); a.href = 'https://' + r.app_host; a.target = '_blank'; a.rel = 'noopener';
       const st = r.app_state === 'live' ? 'live' : r.app_state === 'failed' ? 'failed' : 'deploying';
       line.append(a, el('span', 'badge ' + (st === 'live' ? 'merged' : st === 'failed' ? 'failed' : 'coding'), st + (r.app_live ? ' · ' + r.app_live.slice(0, 7) : '')));
-      if (st === 'failed') {
-        const b = el('button', 'quiet', 'Deploy again');
+      if (r.app_kind === 'self') line.append(el('span', 'muted', r.app_auto ? '  this factory: a merge restarts it' : '  this factory: a merge waits for Deploy'));
+      if (st === 'failed' || (r.app_kind === 'self' && st === 'live')) {
+        const b = el('button', 'quiet', st === 'failed' ? 'Deploy again' : 'Deploy main');
         b.addEventListener('click', async () => { b.disabled = true; try { await api('POST', `/v1/apps/${encodeURIComponent(r.name)}/deploy`); } catch (e) { $('repo-error').textContent = e.message; } refreshFactory(); });
         line.append(b, el('div', 'muted', r.app_error || ''));
       }

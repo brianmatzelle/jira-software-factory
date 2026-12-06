@@ -4,6 +4,11 @@
     factory status                      the daemon and every VM
     factory serve                       the hub (factory-hub.service runs this)
     factory invite [--set PASSWORD]     the sign-up password: what a person types at /join to make a factory and get its key
+    factory self FACTORY [--name NAME] [--manual]
+                                        this checkout becomes a repository of that factory, and this hub its served app:
+                                        a merge to main is tested and deployed here, the hub restarted, and put back if
+                                        it isn't healthy. --manual: a merge waits for 'Deploy' on the factory's page.
+    factory self-deploy                 the deployer for that (factory-selfdeploy.service runs this)
     factory emit URL SECRET KEY [--status S] [--summary T] [--description T] [--project P] [--labels a,b]
                  [--components a,b] [--from S] [--twice] [--id ID]
                                         send a signed Jira webhook, shaped as Jira Cloud sends them, to URL.
@@ -24,6 +29,11 @@ def main():
     sub.add_parser("serve")
     iv = sub.add_parser("invite")
     iv.add_argument("--set", dest="set_to")
+    sf = sub.add_parser("self")
+    sf.add_argument("factory")
+    sf.add_argument("--name", default="software-factory")
+    sf.add_argument("--manual", action="store_true")
+    sub.add_parser("self-deploy")
     e = sub.add_parser("emit")
     e.add_argument("url")
     e.add_argument("secret")
@@ -62,6 +72,12 @@ def main():
             return 0
         print(config.read_secret(cfg, "invite") or "(none yet: factory up makes one)")
         return 0
+    if a.cmd == "self":
+        from . import selfdeploy
+        return selfdeploy.adopt(cfg, a.factory, a.name, not a.manual)
+    if a.cmd == "self-deploy":
+        from . import selfdeploy
+        return selfdeploy.serve(cfg)
     if a.cmd == "serve":
         from . import hub
         return hub.serve(cfg)

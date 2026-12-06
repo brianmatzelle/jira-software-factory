@@ -269,6 +269,30 @@ answering 200 from the version before, and "Deploy again" brought it back to `li
 turn in that run failed once on a fresh VM (`Permission denied: /usr/local/bin/claude`) and passed on the step's
 retry. The repository list's new markup on the factory page has not been looked at in a browser.
 
+## The factory builds itself
+
+This repository can be one of a factory's own. `bin/factory self FACTORY` pushes the host's checkout to the git VM
+as `software-factory`, protects `main` like any other (the hub's own account may also push, for a fix made by
+hand), and makes it the one served app of kind `self`, at the hub's own address. From then a ticket routed to it
+is coded, reviewed and merged like any other, and the merge becomes the hub.
+
+- **Not by the hub.** An app's merge goes into a VM with nothing in it. This one becomes a host process that holds
+  the DSN and the forge's admin token, and it restarts the thing that would report on it. So a second process
+  does it ([`factory/selfdeploy.py`](factory/selfdeploy.py), `factory-selfdeploy.service`), from the same row
+  (`want_sha`, `live_sha`).
+- **Before the checkout moves:** only a fast-forward of a clean checkout is taken; the commit's unit tests and an
+  import of the hub are run in a worktree with the hub's Python; runs under way get up to five minutes to finish.
+- **After:** `factory up` when `stacks/` or `factory.yaml` changed, the hub restarted, and `/health` must say ok
+  three times. If not, the checkout goes back to the commit before, the hub is restarted on that, and the row is
+  `failed` with the reason. "Deploy again" on the page tries again.
+- **`--manual`** makes a merge wait for "Deploy main" on the factory's page. Without it, an agent's change that
+  another agent approved runs on the host with no person having read it: the tests and the health check catch a
+  hub that won't start, not one that starts and does the wrong thing.
+- The deployed commit is pushed to the checkout's `self.mirror` remote, so the copy outside the factory follows.
+- **Not undone by a rollback:** schema changes (they only add), and whatever a bad commit did while it ran.
+  `units/` are installed by `deploy/setup.sh`, not by a deploy. The agents' VMs have no database, so a programmer
+  can run the unit tests but not the hub.
+
 ## Limits, said plainly
 
 - **One host, one hub.** The leases, the advisory-locked claim and `LISTEN/NOTIFY` are what several hubs need, and
@@ -329,7 +353,7 @@ python3 -m unittest discover -s tests -v      # the app tests are skipped where 
 ```
 factory.yaml            the topology
 factory/                the hub: hub.py (HTTP), intake.py, engine.py (scheduler and steps), chat.py (orchestrator),
-                        apps.py (served apps), policy.py, db.py, forge.py, jira.py, sosa.py, config.py, up.py, cli.py
+                        apps.py (served apps), selfdeploy.py (the hub's own code), policy.py, db.py, forge.py, jira.py, sosa.py, config.py, up.py, cli.py
 stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator, app
                         (_common/tools: fwd and mr, shared by the programmer and the reviewer)
 templates/              what a new repository can start from: python-web, static-site

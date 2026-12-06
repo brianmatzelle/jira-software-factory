@@ -115,10 +115,12 @@ class Forge:
             self.call("PUT", f"/repos/{org}/{name}/collaborators/{u}", {"permission": "write"})
         return r
 
-    def protect(self, path, base, merger):
-        """Nobody pushes to the base branch, and only the factory's own account merges into it."""
-        body = {"rule_name": base, "branch_name": base, "enable_push": False, "enable_merge_whitelist": True,
+    def protect(self, path, base, merger, pushers=()):
+        """Nobody pushes to the base branch (but `pushers`, when given), and only the factory's own account merges into it."""
+        body = {"rule_name": base, "branch_name": base, "enable_push": bool(pushers), "enable_merge_whitelist": True,
                 "merge_whitelist_usernames": [merger], "required_approvals": 1, "block_on_rejected_reviews": True}
+        if pushers:
+            body.update(enable_push_whitelist=True, push_whitelist_usernames=list(pushers))
         try:
             self.call("POST", f"/repos/{path}/branch_protections", body)
         except ForgeError as e:
