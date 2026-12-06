@@ -323,6 +323,38 @@ class SelfDeploy(unittest.TestCase):
         self.assertEqual(sent[1]["merge_whitelist_usernames"], ["factory"])
 
 
+    def test_crash_looping_is_three_restarts_above_the_baseline(self):
+        from factory.selfdeploy import crash_looping
+        self.assertTrue(crash_looping(0, 3))
+        self.assertFalse(crash_looping(0, 2))
+        self.assertTrue(crash_looping(5, 8))
+        self.assertFalse(crash_looping(None, 9))
+        self.assertFalse(crash_looping(0, None))
+
+    def test_last_words_skip_systemds_own_lines(self):
+        from factory.selfdeploy import last_words
+        u = "factory-hub.service"
+        text = ("Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\nRuntimeError: boom\n\n"
+                f"{u}: Main process exited, code=exited, status=1/FAILURE\n{u}: Failed with result 'exit-code'.\n"
+                f"{u}: Scheduled restart job, restart counter is at 4.\nStopped factory hub.\nStarted factory hub.\n")
+        self.assertEqual(last_words(text, u), "RuntimeError: boom")
+        self.assertEqual(last_words("x" * 300 + "\n", u), "x" * 200)
+        self.assertIsNone(last_words("", u))
+        self.assertIsNone(last_words(None, u))
+        self.assertIsNone(last_words(f"{u}: Failed.\nStarted factory hub.\n", u))
+
+    def test_restarts_is_an_integer_or_none_and_never_raises(self):
+        from unittest import mock
+        from factory import selfdeploy
+        me = selfdeploy.Self.__new__(selfdeploy.Self)
+        ok = lambda out, rc=0: mock.Mock(stdout=out, returncode=rc)  # noqa: E731
+        for out, want in ((ok("4\n"), 4), (ok("x\n"), None), (ok("", 1), None)):
+            with mock.patch("subprocess.run", return_value=out):
+                self.assertEqual(me.restarts(), want)
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertIsNone(me.restarts())
+
+
 class Help(unittest.TestCase):
     def test_help_prints_usage_and_exits_zero(self):
         import contextlib

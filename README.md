@@ -289,7 +289,9 @@ runs, which is how to see that a deploy took. The factory's page lists the merge
 - **Before the checkout moves:** only a fast-forward of a clean checkout is taken; the commit's unit tests and an
   import of the hub are run in a worktree with the hub's Python; runs under way get up to five minutes to finish.
 - **After:** `factory up` when `stacks/` or `factory.yaml` changed, the hub restarted, and `/health` must say ok
-  three times. If not, the checkout goes back to the commit before, the hub is restarted on that, and the row is
+  three times. A hub that keeps crashing (three systemd restarts) is given up on at once, not after 90 seconds, and
+  the row's reason carries the last line the hub logged; a hub that starts but is not healthy still gets 90
+  seconds. If not, the checkout goes back to the commit before, the hub is restarted on that, and the row is
   `failed` with the reason. "Deploy again" on the page tries again.
 - **`--manual`** makes a merge wait for "Deploy main" on the factory's page. Without it, an agent's change that
   another agent approved runs on the host with no person having read it: the tests and the health check catch a

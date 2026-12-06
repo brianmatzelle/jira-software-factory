@@ -37,6 +37,7 @@ from . import config
 
 HUB_UNIT = os.environ.get("FACTORY_HUB_UNIT", "factory-hub.service")
 QUIET_S = 300
+CRASH_LIMIT = 3
 LIVE = ("provisioning", "coding", "reviewing", "merging")
 
 
@@ -73,6 +74,22 @@ def git(*args, env=None, cwd=None, check=True, timeout=300):
 
 def ancestor(a, b):
     return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=config.REPO, capture_output=True).returncode == 0
+
+
+def crash_looping(baseline, now, limit=CRASH_LIMIT):
+    """systemd restarted the hub `limit` or more times since the baseline. False when either count is unknown."""
+    return baseline is not None and now is not None and now - baseline >= limit
+
+
+def last_words(text, unit):
+    """The last line of the hub's own log: not empty, not systemd's lines about the unit. None when nothing is left."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if not line or line.startswith(unit) or line.startswith(("Started ", "Stopped ", "Stopping ")) \
+                or "Scheduled restart job" in line:
+            continue
+        return line[:200]
+    return None
 
 
 class Self:
@@ -150,15 +167,16 @@ class Self:
             if needs_up(changed):
                 self.up()
             self.restart()
-            if not self.healthy():
-                raise Failed(f"the hub did not answer /health as ok within 90 s of restarting on {sha[:10]}")
+            why = self.healthy(sha)
+            if why:
+                raise Failed(why)
         except (Failed, OSError, subprocess.SubprocessError) as e:
             git("reset", "--hard", "--quiet", prev)
             try:
                 if needs_up(changed):
                     self.up()
                 self.restart()
-                back = self.healthy()
+                back = self.healthy(prev, words=False) is None
             except (Failed, OSError, subprocess.SubprocessError):
                 back = False
             raise Failed(f"{e}; the checkout is back on {prev[:10]} and the hub " + ("is healthy" if back else "is NOT healthy: it needs a person"))
@@ -196,19 +214,47 @@ class Self:
         if r.returncode:
             raise Failed(f"systemctl restart {HUB_UNIT}: {tail(r.stderr, 300)}")
 
-    def healthy(self, within=90):
-        """Three ok answers in a row from the hub's own /health (it checks the database, sosad and the git VM)."""
-        url, good, until = f"http://{self.cfg['hub']['listen']}/health", 0, time.time() + within
-        while time.time() < until:
+    def restarts(self):
+        """systemd's count of automatic restarts of the hub's unit, or None when it can't be read. Never raises."""
+        try:
+            r = subprocess.run(["systemctl", "--user", "show", HUB_UNIT, "-p", "NRestarts", "--value"],
+                               capture_output=True, text=True, timeout=10)
+            return int(r.stdout.strip()) if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    def hub_said(self):
+        """The last line the hub logged, or None (journalctl missing or failing, or nothing but systemd's lines)."""
+        try:
+            r = subprocess.run(["journalctl", "--user", "-u", HUB_UNIT, "-n", "30", "--no-pager", "-o", "cat"],
+                               capture_output=True, text=True, timeout=10)
+            return last_words(r.stdout, HUB_UNIT) if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def healthy(self, sha, within=90, words=True):
+        """Three ok answers in a row from the hub's own /health (it checks the database, sosad and the git VM).
+        -> None when healthy, else why not. A hub systemd has restarted CRASH_LIMIT times is given up on early."""
+        url, good, start = f"http://{self.cfg['hub']['listen']}/health", 0, time.time()
+        baseline = self.restarts()
+        while True:
             try:
                 with urllib.request.urlopen(url, timeout=5) as r:
                     good = good + 1 if json.load(r).get("ok") else 0
             except (OSError, ValueError):
                 good = 0
             if good >= 3:
-                return True
+                return None
+            now = self.restarts()
+            if crash_looping(baseline, now):
+                why = f"the hub kept crashing on {sha[:10]} ({now - baseline} restarts in {int(time.time() - start)} s)"
+                break
+            if time.time() >= start + within:
+                why = f"the hub did not answer /health as ok within {within} s of restarting on {sha[:10]}"
+                break
             time.sleep(2)
-        return False
+        said = self.hub_said() if words else None
+        return f"{why}: {said}" if said else why
 
     def push_mirror(self, sha, base):
         if not self.mirror or self.mirror not in git("remote", check=False).split():
