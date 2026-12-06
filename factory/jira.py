@@ -79,14 +79,28 @@ def parse(payload):
 
 
 # -- writing back (optional: a factory that gave an API token)
+SERVICE_ACCOUNT = "@serviceaccount.atlassian.com"
+GATEWAY = "https://api.atlassian.com/ex/jira/"
+
+
+def cloud_id(site):
+    """The id Atlassian's gateway knows a site by. The site says it to anyone who asks."""
+    with urllib.request.urlopen(site.rstrip("/") + "/_edge/tenant_info", timeout=30) as r:
+        return json.loads(r.read())["cloudId"]
+
+
 class Client:
+    """A person's API token is used at the site's own address. A service account's token is refused there:
+    it goes through Atlassian's gateway, which names the site by its cloud id (conf["cloud_id"])."""
+
     def __init__(self, conf):
         self.site = (conf.get("site") or "").rstrip("/")
+        self.base = GATEWAY + conf["cloud_id"] if conf.get("cloud_id") else self.site
         self.auth = "Basic " + base64.b64encode(f"{conf.get('email')}:{conf.get('token')}".encode()).decode()
         self.ok = bool(self.site and conf.get("email") and conf.get("token"))
 
     def call(self, method, path, body=None):
-        req = urllib.request.Request(self.site + path, data=None if body is None else json.dumps(body).encode(), method=method,
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), method=method,
                                      headers={"Authorization": self.auth, "Content-Type": "application/json", "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=30) as r:
             got = r.read()

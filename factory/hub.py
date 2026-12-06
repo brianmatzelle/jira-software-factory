@@ -509,6 +509,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not (j.get("site") and j.get("email") and j.get("token")):
                     raise Refused(400, "jira", "the site, the account's email and an API token, all three")
                 try:                                              # asked once, now, so a wrong token isn't found out at a merge
+                    if j["email"].lower().endswith(jiramod.SERVICE_ACCOUNT):
+                        j["cloud_id"] = jiramod.cloud_id(j["site"])
                     who = jiramod.Client(j).call("GET", "/rest/api/2/myself").get("displayName")
                 except Exception as e:  # noqa: BLE001
                     raise Refused(400, "jira", f"Jira refused that email and token ({str(e)[:120]})")

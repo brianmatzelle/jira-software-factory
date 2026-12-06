@@ -189,6 +189,13 @@ class Transition(unittest.TestCase):
         self.assertIsNone(jira.pick_transition(self.TS[:1]))
 
 
+class WhereJiraIsCalled(unittest.TestCase):
+    def test_a_persons_token_at_the_site_a_service_accounts_through_the_gateway(self):
+        site = {"site": "https://x.atlassian.net/", "email": "a@b.c", "token": "t"}
+        self.assertEqual(jira.Client(site).base, "https://x.atlassian.net")
+        self.assertEqual(jira.Client({**site, "cloud_id": "abc"}).base, "https://api.atlassian.com/ex/jira/abc")
+
+
 class Account(unittest.TestCase):
     """A renamed forge account is still found: by its id, or by the old name's redirect."""
 

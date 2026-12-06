@@ -280,7 +280,9 @@ retry. The repository list's new markup on the factory page has not been looked 
   VM with the others inside it.
 - **Jira is connected by pasting a URL and a secret** into Jira's webhook settings. A one-click install is an
   Atlassian OAuth app, which is not written. Writing back to tickets (a comment, a transition) is on when a factory
-  gives an API token in the page (checked against Jira when saved), and is otherwise skipped. A merged ticket
+  gives an API token in the page (checked against Jira when saved), and is otherwise skipped. The token is a
+  person's, or a service account's (scopes `read:jira-work`, `write:jira-work`, `read:jira-user`), so the factory
+  writes under its own name; a service account's goes through `api.atlassian.com` by the site's cloud id. A merged ticket
   moves to the status the factory names, or with none named to the site's done status. Both the comment and the
   move have been exercised against a real site.
 - **The hub polls the forge** after each step instead of taking its webhooks, so a person's review on a merge
