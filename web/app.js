@@ -1,14 +1,20 @@
 // The factory's web client. One page: connect Jira, add repositories, talk to the orchestrator, watch runs.
 // Live progress is read with fetch (so the token goes in a header, not the URL) from the hub's SSE streams.
 // A run's stream is resumed after the last seq this page has: `Last-Event-ID`.
+// `#share=<token>` is one run for someone without the factory's key: the same card and the same stream, read through
+// /v1/shared/<token>, and nothing else of the page.
 'use strict';
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 let token = localStorage.getItem('factory.token') || '';
+let shared = null;                                  // a share link's token, when the page was opened from one
+const shareHash = () => (/^#share=(shr_[A-Za-z0-9_-]{32})$/.exec(location.hash) || [])[1] || null;
+const auth = () => (token && !shared ? { authorization: 'Bearer ' + token } : {});   // a share link never carries the factory's key
+const runPath = (run) => (shared ? '/v1/shared/' + shared : '/v1/runs/' + run);
 let factory = null, selected = null, runCtl = null, boardCtl = null, lastSeq = 0, deltaEl = null, deltaRole = null, chatting = false;
 
 async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+  const r = await fetch(path, { method, headers: { ...auth(), ...(body ? { 'content-type': 'application/json' } : {}) },
                                 body: body ? JSON.stringify(body) : (method === 'GET' ? undefined : '') });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(d.message || ('HTTP ' + r.status)), { status: r.status, body: d });
@@ -17,7 +23,7 @@ async function api(method, path, body) {
 
 // -- an SSE stream over fetch: calls on(event, data, id) for each event; resolves when the server ends it
 async function sse(path, headers, on, signal) {
-  const r = await fetch(path, { headers: { authorization: 'Bearer ' + token, ...headers }, signal });
+  const r = await fetch(path, { headers: { ...auth(), ...headers }, signal });
   if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
   const reader = r.body.getReader(), dec = new TextDecoder();
   let buf = '';
@@ -52,7 +58,17 @@ async function openHashRun() {
   if (!id || !factory || (selected && String(selected.run) === id)) return;
   try { const r = await api('GET', '/v1/runs/' + id); select({ key: r.issue, run: r.id }, true); } catch (e) { /* not this factory's, or not there: the page as usual */ }
 }
-window.addEventListener('hashchange', openHashRun);
+// -- a share link: this one run, read-only
+async function openShared(tok) {
+  shared = tok;
+  let r;
+  try { r = await api('GET', runPath()); }
+  catch (e) { shared = null; show(false); $('signin-error').textContent = e.status === 404 ? 'This link is no longer shared.' : e.message; return; }
+  document.body.classList.add('shared'); show(true);
+  $('fac-name').textContent = r.factory; $('capacity').textContent = 'one run, shared read-only';
+  select({ key: r.issue, run: r.id }, true);
+}
+window.addEventListener('hashchange', () => { if (shared || shareHash()) location.reload(); else openHashRun(); });
 $('open-form').addEventListener('submit', (e) => { e.preventDefault(); token = $('open-token').value.trim(); localStorage.setItem('factory.token', token); $('signin-error').textContent = ''; open(); });
 $('make-form').addEventListener('submit', async (e) => {
   e.preventDefault(); $('signin-error').textContent = '';
@@ -241,15 +257,18 @@ function select(i, fromHash) {
 async function runMeta() {
   if (!selected) return;
   $('run-retry').classList.toggle('hidden', false);
-  if (!selected.run) { $('run-meta').textContent = ''; $('run-cancel').classList.add('hidden'); return; }
+  if (!selected.run) { $('run-meta').textContent = ''; $('run-cancel').classList.add('hidden'); $('run-share').classList.add('hidden'); $('share-box').classList.add('hidden'); return; }
   try {
-    const r = await api('GET', '/v1/runs/' + selected.run);
+    const r = await api('GET', runPath(selected.run));
+    if (shared) $('run-title').textContent = `${r.issue} · run #${r.id} · ${r.summary}`;
+    $('run-share').classList.toggle('hidden', !!r.share_token); $('share-box').classList.toggle('hidden', !r.share_token);
+    if (r.share_token) $('share-url').value = location.origin + '/#share=' + r.share_token;
     const over = ['merged', 'failed', 'cancelled'].includes(r.state);
     $('run-cancel').classList.toggle('hidden', over); $('run-retry').classList.toggle('hidden', !over);
     $('run-meta').textContent = [`state: ${r.state}`, r.queue_position ? `queue position ${r.queue_position}, waiting for ${r.waiting_for}` : '',
       `repo: ${r.repo}`, `branch: ${r.branch}`, r.box ? `VM: ${r.box}` : '', r.pr_number ? `merge request !${r.pr_number}` : '',
       r.rounds ? `review rounds: ${r.rounds}` : '', Number(r.cost_usd) ? `$${Number(r.cost_usd).toFixed(2)}` : '', r.error ? `error: ${r.error}` : ''].filter(Boolean).join('  ·  ');
-    if (r.pr_url && factory.git_url) { const a = el('a', null, ' open merge request !' + r.pr_number); a.href = factory.git_url + r.pr_url; a.target = '_blank'; a.rel = 'noopener'; $('run-meta').append(a); }
+    if (r.pr_url && factory && factory.git_url) { const a = el('a', null, ' open merge request !' + r.pr_number); a.href = factory.git_url + r.pr_url; a.target = '_blank'; a.rel = 'noopener'; $('run-meta').append(a); }
   } catch (e) { $('run-meta').textContent = e.message; }
 }
 function traceEvent(kind, d) {
@@ -277,7 +296,7 @@ async function follow(run) {
   while (!ended && !ctl.signal.aborted) {
     try {
       $('run-conn').textContent = 'live';
-      await sse(`/v1/runs/${run}/stream`, lastSeq ? { 'last-event-id': String(lastSeq) } : {}, (ev, d, id) => {
+      await sse(runPath(run) + '/stream', lastSeq ? { 'last-event-id': String(lastSeq) } : {}, (ev, d, id) => {
         if (ev === 'end') { ended = true; return; }
         if (id && Number(id) <= lastSeq) return;          // never shown twice
         if (id) lastSeq = Number(id);
@@ -289,6 +308,15 @@ async function follow(run) {
   if (ended) { $('run-conn').textContent = 'ended'; runMeta(); }
 }
 $('run-cancel').addEventListener('click', async () => { if (selected && selected.run) { try { await api('POST', `/v1/runs/${selected.run}/cancel`); } catch (e) { $('run-meta').textContent = e.message; } } });
+$('run-share').addEventListener('click', async () => {
+  if (!selected || !selected.run) return;
+  try { await api('POST', `/v1/runs/${selected.run}/share`); await runMeta(); $('share-url').select(); } catch (e) { $('run-meta').textContent = e.message; }
+});
+$('share-stop').addEventListener('click', async () => {
+  if (!selected || !selected.run) return;
+  try { await api('DELETE', `/v1/runs/${selected.run}/share`); await runMeta(); } catch (e) { $('run-meta').textContent = e.message; }
+});
+$('share-url').addEventListener('focus', (e) => e.target.select());
 $('run-retry').addEventListener('click', async () => {
   if (!selected) return;
   try { const d = await api('POST', `/v1/issues/${encodeURIComponent(selected.issue)}/runs`); await loadBoard(); select({ key: selected.issue, run: d.run }); }
@@ -297,4 +325,4 @@ $('run-retry').addEventListener('click', async () => {
 
 const joining = location.pathname === '/join';
 if (joining) $('open-card').classList.add('hidden');
-if (token && !joining) open(); else show(false);
+if (shareHash()) openShared(shareHash()); else if (token && !joining) open(); else show(false);

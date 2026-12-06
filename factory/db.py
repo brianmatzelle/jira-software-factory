@@ -156,6 +156,9 @@ ALTER TABLE issues ADD COLUMN IF NOT EXISTS dispatch_at   timestamptz;
 -- off, the owner asks for each deploy.
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS kind text    NOT NULL DEFAULT 'vm';
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS auto boolean NOT NULL DEFAULT true;
+-- A run its owner shared (share.py): whoever has the token may read this run's row and trace, and nothing else.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS share_token text;
+CREATE UNIQUE INDEX IF NOT EXISTS runs_share ON runs (share_token) WHERE share_token IS NOT NULL;
 """
 
 

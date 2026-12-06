@@ -27,6 +27,9 @@
   GET  /v1/runs/{id}/events?after=N    its trace, a page at a time (JSON)
   GET  /v1/runs/{id}/stream            its trace, live (SSE). Each event's id is its seq; `Last-Event-ID` (or
                                        ?after=N) resumes after that seq with nothing lost and nothing repeated.
+  POST /v1/runs/{id}/share             make a read-only link to this run -> {token, url}; DELETE takes it back
+  GET  /v1/shared/{token}              no factory token: the run a share link names (share.py)
+  GET  /v1/shared/{token}/stream       no factory token: that run's trace, live, resumable like the one above
   GET  /v1/stream                      SSE: {"type":"board"} whenever anything on the factory's board changed
   GET  /v1/deliveries                  the last webhooks and what each one did
   GET  /health                         the hub, the database, the daemon, the git VM
@@ -50,7 +53,7 @@ import urllib.parse
 
 import psycopg
 
-from . import apps as appsmod, pending as pendingmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, policy as policymod, sosa as sosamod
+from . import apps as appsmod, pending as pendingmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, policy as policymod, share as sharemod, sosa as sosamod
 from .db import J, LIVE, TERMINAL
 
 WEB = os.path.join(config.REPO, "web")
@@ -304,7 +307,7 @@ class Hub:
     def run_view(self, fid, rid):
         r = self.db.one(
             "SELECT r.id, r.state, r.attempt, r.trigger, r.repo, r.route, r.group_key, r.branch, r.box, r.reviewer_box, r.pr_number, r.pr_url, "
-            "r.head_sha, r.rounds, r.cancel_requested, r.error, r.cost_usd, r.last_seq, r.queued_at, r.started_at, r.finished_at, "
+            "r.head_sha, r.rounds, r.cancel_requested, r.error, r.cost_usd, r.last_seq, r.queued_at, r.started_at, r.finished_at, r.share_token, "
             "i.key AS issue, i.summary, i.url AS issue_url FROM runs r JOIN issues i ON i.id = r.issue_id WHERE r.id = %s AND r.factory_id = %s",
             rid, fid)
         if r is None:
@@ -315,6 +318,16 @@ class Hub:
             blocker = self.db.one("SELECT id FROM runs WHERE factory_id = %s AND group_key = %s AND state = ANY(%s) LIMIT 1",
                                   fid, r["group_key"], list(LIVE))
             r["waiting_for"] = (f"run {blocker['id']}, which has this repository's VM" if blocker else "a free slot")
+        return r
+
+    def shared_run(self, token):
+        """The run a share link names. The same answer for a token that was never one and one taken back."""
+        r = self.db.one(
+            "SELECT r.id, r.state, r.attempt, r.repo, r.branch, r.pr_number, r.rounds, r.error, r.cost_usd, r.queued_at, r.started_at, "
+            "r.finished_at, i.key AS issue, i.summary, f.name AS factory FROM runs r JOIN issues i ON i.id = r.issue_id "
+            "JOIN factories f ON f.id = r.factory_id WHERE r.share_token = %s", token) if sharemod.well_formed(token) else None
+        if r is None:
+            raise Refused(404, "no_share", "this link isn't shared: it was taken back, or was never a link")
         return r
 
     def health(self):
@@ -515,6 +528,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Refused(404, "no_factory", "no such factory")
             code, out = intake.handle(db, fac, {k.lower(): v for k, v in self.headers.items()}, raw)
             return self.reply(code, out)
+        # -- a shared run: no factory token; the link's token names one run and reads only that
+        if method == "GET" and len(p) in (3, 4) and p[:2] == ["v1", "shared"] and (len(p) == 3 or p[3] == "stream"):
+            run = hub.shared_run(p[2])
+            if len(p) == 3:
+                return self.reply(200, sharemod.public(run))
+            last = self.headers.get("last-event-id") or ""
+            return self.run_stream(run["id"], int(last) if last.isdigit() else self.num(qs, "after"))
         if path == "/v1/factories" and method == "POST":
             b = self.body()
             return self.reply(201, {"ok": True, **hub.make_factory(b.get("name"), b.get("invite"), self.where())})
@@ -603,6 +623,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 hub.run_view(fid, rid)
                 got = intake.request_cancel(db, fid, run_id=rid)
                 return self.reply(202, {"ok": True, "requested": bool(got)})
+            if len(p) == 4 and p[3] == "share" and method in ("POST", "DELETE"):
+                self.took = True
+                hub.run_view(fid, rid)
+                if method == "DELETE":
+                    db.q("UPDATE runs SET share_token = NULL WHERE id = %s AND factory_id = %s", rid, fid)
+                    return self.reply(200, {"ok": True, "token": None})
+                # asked twice, the link stays the one already given out
+                tok = db.one("UPDATE runs SET share_token = COALESCE(share_token, %s) WHERE id = %s AND factory_id = %s RETURNING share_token",
+                             sharemod.new_token(), rid, fid)["share_token"]
+                return self.reply(200, {"ok": True, "token": tok, "url": f"{hub.public}/#share={tok}"})
             if len(p) == 4 and p[3] == "events" and method == "GET":
                 hub.run_view(fid, rid)
                 rows = db.q("SELECT seq, at, kind, data FROM run_events WHERE run_id = %s AND seq > %s ORDER BY seq LIMIT 1000", rid, self.num(qs, "after"))

@@ -437,5 +437,29 @@ class CommitOf(unittest.TestCase):
             self.assertEqual(len(want), 40)
 
 
+class Share(unittest.TestCase):
+    def test_a_token_is_long_random_and_well_formed(self):
+        from factory import share
+        a, b = share.new_token(), share.new_token()
+        self.assertNotEqual(a, b)
+        self.assertTrue(share.well_formed(a) and len(a) == 36)
+
+    def test_what_is_not_a_token_never_reaches_the_database(self):
+        from factory import share
+        for bad in (None, "", 7, "shr_", "shr_" + "a" * 31, "shr_" + "a" * 33, "fct_" + "a" * 32, "shr_" + "a" * 31 + "'", "shr_" + "a" * 31 + "/"):
+            self.assertFalse(share.well_formed(bad), bad)
+
+    def test_the_link_shows_the_run_and_not_the_factorys_insides(self):
+        from factory import share
+        row = {"id": 62, "issue": "KAN-13", "summary": "s", "factory": "Starting", "state": "merged", "attempt": 1, "repo": "r", "branch": "b",
+               "pr_number": 6, "rounds": 1, "error": None, "cost_usd": 0.2, "queued_at": 1, "started_at": 2, "finished_at": 3,
+               "box": "vm-1", "reviewer_box": "vm-2", "pr_url": "/f/r/pulls/6", "share_token": "shr_x", "factory_id": "f1", "group_key": "repo:r"}
+        out = share.public(row)
+        self.assertEqual(set(out), set(share.PUBLIC))
+        for hidden in ("box", "reviewer_box", "pr_url", "share_token", "factory_id", "group_key"):
+            self.assertNotIn(hidden, out)
+        self.assertEqual((out["issue"], out["state"], out["factory"]), ("KAN-13", "merged", "Starting"))
+
+
 if __name__ == "__main__":
     unittest.main()
