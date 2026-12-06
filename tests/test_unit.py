@@ -527,6 +527,10 @@ class Checkpoint(unittest.TestCase):
         with open(os.path.join(fresh, "b.txt")) as f:
             self.assertEqual(f.read(), "half done\n")
         self.assertEqual(self.git("log", "--format=%s", "origin/main..HEAD", cwd=fresh).split("\n")[1], "the agent's own commit")
+        self.assertEqual(self.checkpoint(cwd=fresh), "same")       # the new VM has nothing to say until there is new work
+        with open(os.path.join(fresh, "b.txt"), "w") as f:
+            f.write("carried on\n")
+        self.assertEqual(self.git("rev-parse", self.checkpoint(cwd=fresh) + "^", cwd=fresh), sha)
 
     def test_nothing_new_since_the_last_one_pushes_nothing_and_new_work_does(self):
         self.write("b.txt", "1\n")

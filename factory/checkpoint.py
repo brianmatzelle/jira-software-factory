@@ -13,7 +13,8 @@ What the script may and may not touch, since the agent is working in the same di
   would take: untracked files too, ignored ones not). When nothing is uncommitted it is HEAD itself.
 - It is not in the agent's history. If the turn ends normally the hub pushes the agent's own HEAD over it, so a run
   that was never interrupted has no checkpoint commits. If a new VM starts from one, it is the branch's last commit.
-- Nothing new since the last checkpoint, or nothing done yet at all, pushes nothing and prints `same`.
+- Nothing new since the last checkpoint, nothing done yet at all, or a HEAD the remote's branch already is (a VM
+  that has just started from a checkpoint) pushes nothing and prints `same`.
 """
 import shlex
 
@@ -42,6 +43,7 @@ if [ "$tree" = "$(git rev-parse 'HEAD^{{tree}}')" ]; then
 else
   sha=$(git commit-tree "$tree" -p "$head" -m {shlex.quote(message(issue_key))})
 fi
+if [ "$sha" = "$(git rev-parse -q --verify refs/remotes/origin/{b} 2>/dev/null)" ]; then echo "$now" > {STATE}; echo same; exit 0; fi
 git push -q -f origin "$sha:refs/heads/"{b}
 echo "$now" > {STATE}
 echo "$sha"

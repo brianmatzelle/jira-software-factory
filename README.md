@@ -267,6 +267,14 @@ programmer's token cannot submit a verdict.
 events of its trace, then `end`; `Last-Event-ID` three back returned three; the link's token was refused (401) as
 a factory's key, for the board, the factory and a cancel; a well-formed token that was never given out is a 404.
 
+**Verified, a VM killed mid-turn** (KAN-15, a soak test that runs for four minutes; run 64): two minutes into the
+programmer's turn, with the script written, the soak running and nothing committed, the hub pushed a checkpoint
+to the branch. The programmer's VM was then deleted. The turn failed ("the mind closed the connection mid-turn"),
+the run went back to `provisioning`, a new VM was made and cloned the branch about 25 s after the kill, and the
+agent, told it had been interrupted, found `tools/soak.py` in the checkpoint commit, did not write it again, ran
+the soak in full and finished. The reviewer approved and it merged: $0.10, eight minutes, of which the lost VM
+cost the two already spent on the soak.
+
 **Verified with real agents** (ticket TK-10, "slugify should strip accents", on the demo repository):
 
 - The programmer read the repository, made the change with tests, and the hub opened merge request !2 (about 15 s).
@@ -309,11 +317,9 @@ Two things here are not among the four steps, and are written up in [docs/beyond
   writes under its own name; a service account's goes through `api.atlassian.com` by the site's cloud id. A merged ticket
   moves to the status the factory names, or with none named to the site's done status. Both the comment and the
   move have been exercised against a real site.
-- **Checkpoints are not yet exercised on the host.** The script is tested against real git repositories (the
-  unit tests) and the loop against a stub VM; no VM has been killed mid-turn here to watch a Run restart from one.
-  A checkpoint saves files, not the agent's conversation: the VM made in place of a lost one has the ticket and
-  the branch, and not what the agent had worked out. Only the programmer's turns are checkpointed; a reviewer's
-  turn that is lost is run again.
+- **A checkpoint saves files, not the agent's conversation.** The VM made in place of a lost one has the ticket and
+  the branch, and not what the agent had worked out, so it reads its own work before going on. Only the
+  programmer's turns are checkpointed; a reviewer's turn that is lost is run again.
 - **The hub polls the forge** after each step instead of taking its webhooks, so a person's review on a merge
   request is not yet an input to a Run.
 - **The forge's pages are public behind its sign-in** (`services.git.public_url`, a second hostname on the same
