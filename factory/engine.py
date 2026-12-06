@@ -231,7 +231,23 @@ class Engine:
                     self.sosa.delete(b)
                 except Exception as e:  # noqa: BLE001  the sweep gets it
                     log(f"run {rid}: deleting {b}: {e}")
-        self.tell_jira(self.load(rid))
+        done = self.load(rid)
+        self.link_jira(done, f"Software factory: run {rid} ({state})", resolved=state == "merged")
+        self.tell_jira(done)
+
+    def link_jira(self, run, title, resolved=False):
+        """The ticket's remote link to this run's trace; best effort, and the same globalId updates it in place."""
+        c = jira.Client(run["f_jira"] or {})
+        if not c.ok:
+            return
+        rid, key = run["id"], run["issue_key"]
+        try:
+            c.link(key, jira.run_url(self.cfg["hub"]["public_url"], rid), title, jira.link_global_id(run["factory_id"], key), resolved=resolved)
+            text = f"Jira ticket {key} links to this run's live trace"
+            if not self.db.one("SELECT 1 AS x FROM run_events WHERE run_id = %s AND kind = 'status' AND data->>'text' = %s", rid, text):
+                self.db.emit(rid, "status", {"text": text})
+        except Exception as e:  # noqa: BLE001  the run doesn't depend on Jira
+            self.db.emit(rid, "status", {"text": f"Jira wasn't given the link ({str(e)[:200]})"})
 
     def tell_jira(self, run):
         c = jira.Client(run["f_jira"] or {})
@@ -392,6 +408,7 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         except sosamod.SosaError:
             pass
         self.db.emit(run["id"], "status", {"text": f"{run['forge_path']} is cloned in {box}, on the branch {run['branch']}"})
+        self.link_jira(run, f"Software factory: run {run['id']} (live trace)")
         return "coding", {"box": box}
 
     def step_coding(self, run):

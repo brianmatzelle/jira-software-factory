@@ -109,6 +109,10 @@ class Client:
     def comment(self, key, text):
         return self.call("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
 
+    def link(self, key, url, title, global_id, summary=None, resolved=False):
+        """A remote issue link; a POST with a globalId already on the issue updates that link."""
+        return self.call("POST", f"/rest/api/2/issue/{key}/remotelink", remote_link(url, title, global_id, summary, resolved))
+
     def transition(self, key, name=None):
         """Move the ticket to the status (or by the transition) called `name`; with no name, to whichever status
         the site counts as done. -> the status it went to, or None when the workflow offers no such move from here."""
@@ -118,6 +122,25 @@ class Client:
             return None
         self.call("POST", f"/rest/api/2/issue/{key}/transitions", {"transition": {"id": t["id"]}})
         return (t.get("to") or {}).get("name") or t.get("name")
+
+
+def remote_link(url, title, global_id, summary=None, resolved=False):
+    """The body of Jira's remote issue link."""
+    obj = {"url": url, "title": title}
+    if summary is not None:
+        obj["summary"] = summary
+    obj["status"] = {"resolved": bool(resolved)}
+    return {"globalId": global_id, "application": {"type": "cc.starting.factory", "name": "Software Factory"},
+            "relationship": "built by", "object": obj}
+
+
+def run_url(public_url, run_id):
+    return f"{str(public_url).rstrip('/')}/#run={run_id}"
+
+
+def link_global_id(factory_id, issue_key):
+    """One link per ticket: a later run of the same ticket replaces it."""
+    return f"factory={factory_id}&issue={issue_key}"
 
 
 def pick_transition(ts, name=None):

@@ -43,8 +43,16 @@ async function sse(path, headers, on, signal) {
 function show(signedIn) { $('signin').classList.toggle('hidden', signedIn); $('app').classList.toggle('hidden', !signedIn); }
 async function open() {
   try { factory = await api('GET', '/v1/factory'); } catch (e) { token = ''; localStorage.removeItem('factory.token'); show(false); if (e.status !== 401) $('signin-error').textContent = e.message; return; }
-  show(true); renderFactory(); loadChat(); loadBoard(); watchBoard();
+  show(true); renderFactory(); loadChat(); loadBoard(); watchBoard(); openHashRun();
 }
+// -- a run named in the address: #run=<id>
+function hashRun() { const m = /^#run=(\d+)$/.exec(location.hash); return m ? m[1] : null; }
+async function openHashRun() {
+  const id = hashRun();
+  if (!id || !factory || (selected && String(selected.run) === id)) return;
+  try { const r = await api('GET', '/v1/runs/' + id); select({ key: r.issue, run: r.id }, true); } catch (e) { /* not this factory's, or not there: the page as usual */ }
+}
+window.addEventListener('hashchange', openHashRun);
 $('open-form').addEventListener('submit', (e) => { e.preventDefault(); token = $('open-token').value.trim(); localStorage.setItem('factory.token', token); $('signin-error').textContent = ''; open(); });
 $('make-form').addEventListener('submit', async (e) => {
   e.preventDefault(); $('signin-error').textContent = '';
@@ -198,7 +206,8 @@ async function watchBoard() {
 }
 
 // -- one run, live
-function select(i) {
+function select(i, fromHash) {
+  if (i.run && !fromHash && hashRun() !== String(i.run)) history.replaceState(null, '', '#run=' + i.run);
   selected = { issue: i.key, run: i.run }; lastSeq = 0; deltaEl = null;
   $('run-card').classList.remove('hidden'); $('trace').replaceChildren();
   $('run-title').textContent = i.run ? `${i.key} · run #${i.run}` : i.key;

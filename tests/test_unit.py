@@ -292,5 +292,25 @@ class Help(unittest.TestCase):
         self.assertEqual(out.getvalue(), out2.getvalue())
 
 
+class RemoteLinkTests(unittest.TestCase):
+    def test_body(self):
+        b = jira.remote_link("https://h/#run=5", "T", "factory=f&issue=K-1")
+        self.assertEqual(b["globalId"], "factory=f&issue=K-1")
+        self.assertEqual(b["object"]["url"], "https://h/#run=5")
+        self.assertEqual(b["object"]["title"], "T")
+        self.assertIs(b["object"]["status"]["resolved"], False)
+        self.assertNotIn("summary", b["object"])
+        self.assertEqual(b["application"]["type"], "cc.starting.factory")
+        self.assertEqual(b["relationship"], "built by")
+
+    def test_summary_and_resolved(self):
+        b = jira.remote_link("u", "t", "g", summary="s", resolved=True)
+        self.assertEqual(b["object"]["summary"], "s")
+        self.assertIs(b["object"]["status"]["resolved"], True)
+
+    def test_run_url_and_global_id(self):
+        self.assertEqual(jira.run_url("https://hub.example/", 12), "https://hub.example/#run=12")
+        self.assertEqual(jira.link_global_id("f68ed0ae1", "KAN-9"), "factory=f68ed0ae1&issue=KAN-9")
+
 if __name__ == "__main__":
     unittest.main()

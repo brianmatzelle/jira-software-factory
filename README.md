@@ -186,6 +186,11 @@ made; a Run failing immediately with a clear reason when there is no model key.
 
 ## 4. Streaming and persistence
 
+**A link on the ticket.** When a run starts, and again when it ends, the hub puts a remote issue link on the Jira
+ticket to `<hub>/#run=<id>`, the factory's page with that run selected and streaming. It is one link per ticket
+(Jira's `globalId` is `factory=<id>&issue=<key>`), updated in place, so it points at the newest run. Opening it needs
+the factory's key in that browser; the page asks for it and then lands on the run.
+
 **One path.** The hub reads an agent's turn from sosad as it happens (`facts`, `delta`, `tool`, `done`) and writes
 each event to `run_events` with the Run's next `seq`, taken from a counter on the Run's row under its lock, so the
 trace is gapless and ordered. Text arrives a few characters at a time and is written in pieces of up to 0.4 s. The
