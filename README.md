@@ -223,7 +223,7 @@ the factory's key in that browser; the page asks for it and then lands on the ru
 **A link for someone without the key.** "Share" on a run gives `<hub>/#share=<token>`: that run's trace, live or
 finished, read-only, and nothing else of the factory ([`factory/share.py`](factory/share.py)). The token is a
 random column on the Run's row, "Stop sharing" clears it, and the link's two reads (`GET /v1/shared/{token}` and
-its `/stream`) are the same code as the owner's. Not yet exercised on the host: only against a stub database.
+its `/stream`) are the same code as the owner's.
 
 **One path.** The hub reads an agent's turn from sosad as it happens (`facts`, `delta`, `tool`, `done`) and writes
 each event to `run_events` with the Run's next `seq`, taken from a counter on the Run's row under its lock, so the
@@ -253,6 +253,10 @@ pushes, one approval required, and only the factory's own account may merge.
 from an agent's VM is refused by the forge; a merge without an approval is refused by the forge; request-changes
 with an inline comment, then approve, then merge, through the `mr` tool and the hub's own forge client; a
 programmer's token cannot submit a verdict.
+
+**Verified:** a merged run shared from the page; with no key, its link returned the run and replayed all 32
+events of its trace, then `end`; `Last-Event-ID` three back returned three; the link's token was refused (401) as
+a factory's key, for the board, the factory and a cancel; a well-formed token that was never given out is a 404.
 
 **Verified with real agents** (ticket TK-10, "slugify should strip accents", on the demo repository):
 
