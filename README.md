@@ -279,7 +279,8 @@ retry. The repository list's new markup on the factory page has not been looked 
 This repository can be one of a factory's own. `bin/factory self FACTORY` pushes the host's checkout to the git VM
 as `software-factory`, protects `main` like any other (the hub's own account may also push, for a fix made by
 hand), and makes it the one served app of kind `self`, at the hub's own address. From then a ticket routed to it
-is coded, reviewed and merged like any other, and the merge becomes the hub.
+is coded, reviewed and merged like any other, and the merge becomes the hub. `/health` names the commit the hub
+runs, which is how to see that a deploy took.
 
 - **Not by the hub.** An app's merge goes into a VM with nothing in it. This one becomes a host process that holds
   the DSN and the forge's admin token, and it restarts the thing that would report on it. So a second process

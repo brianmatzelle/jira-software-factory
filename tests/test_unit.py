@@ -7,10 +7,14 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "factory"))
+import gitinfo  # noqa: E402
 import jira  # noqa: E402
 import policy  # noqa: E402
 
@@ -311,6 +315,26 @@ class RemoteLinkTests(unittest.TestCase):
     def test_run_url_and_global_id(self):
         self.assertEqual(jira.run_url("https://hub.example/", 12), "https://hub.example/#run=12")
         self.assertEqual(jira.link_global_id("f68ed0ae1", "KAN-9"), "factory=f68ed0ae1&issue=KAN-9")
+
+
+class CommitOf(unittest.TestCase):
+    def test_not_a_checkout(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(gitinfo.commit_of(d))
+
+    def test_missing_directory(self):
+        self.assertIsNone(gitinfo.commit_of("/nonexistent/nowhere"))
+
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_checkout(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "commit", "-q", "--allow-empty", "-m", "one"], check=True)
+            want = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(gitinfo.commit_of(d), want)
+            self.assertEqual(len(want), 40)
+
 
 if __name__ == "__main__":
     unittest.main()

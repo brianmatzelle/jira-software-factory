@@ -50,7 +50,7 @@ import urllib.parse
 
 import psycopg
 
-from . import apps as appsmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, intake, jira as jiramod, policy as policymod, sosa as sosamod
+from . import apps as appsmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, policy as policymod, sosa as sosamod
 from .db import J, LIVE, TERMINAL
 
 WEB = os.path.join(config.REPO, "web")
@@ -107,6 +107,7 @@ class Bus:
 class Hub:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.commit = gitinfo.commit_of(config.REPO)  # read once: the hub is restarted on every deploy
         dsn = config.read_secret(cfg, "dsn")
         fj = config.read_secret(cfg, "forge.json")
         if not dsn or not fj:
@@ -293,7 +294,7 @@ class Hub:
         return r
 
     def health(self):
-        out = {"ok": True}
+        out = {"ok": True, "commit": self.commit[:10] if self.commit else None}
         for name, fn in (("database", lambda: self.db.one("SELECT 1 AS ok")), ("sosad", self.sosa.health),
                          ("git", lambda: self.forge.healthy() or (_ for _ in ()).throw(OSError("not answering")))):
             try:
