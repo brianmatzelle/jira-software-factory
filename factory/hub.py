@@ -107,7 +107,6 @@ class Bus:
 class Hub:
     def __init__(self, cfg):
         self.cfg = cfg
-        raise RuntimeError("rollback test: this commit must never serve; the self-deployer should put the commit before it back")
         self.commit = gitinfo.commit_of(config.REPO)  # read once: the hub is restarted on every deploy
         dsn = config.read_secret(cfg, "dsn")
         fj = config.read_secret(cfg, "forge.json")
