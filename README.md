@@ -15,8 +15,8 @@ Each row is a section below, with its tables, its failure cases and what was ver
 | --- | --- | --- | --- |
 | [1. Receive the event](#1-receive-the-event) | The hub (one Python process) behind a Cloudflare tunnel; Postgres | Jira's HMAC over the raw body, checked per factory. One transaction: the delivery, the Issue, a queued Run. Then 200; nothing slow happens in the request. | A repeat hits a unique key and is answered from the first. No 2xx, and Jira retries. |
 | [2. API and data model](#2-api-and-data-model) | The hub; Postgres | Nine tables. Postgres is the authority for Issues and Runs, the git host for code. Cancellation is a flag on the Run's row. | One live Run per Issue is a partial unique index, so a race cannot make two. |
-| [3. Compute](#3-compute) | sosad: one cloud-hypervisor microVM per agent, no network interface | VMs come from a baked image in seconds. Runs past capacity wait as `queued` rows; a scheduler claims the oldest under a lock. | A hub leases each Run it drives; a dead hub's Runs are adopted and their step run again. |
-| [4. Streaming and persistence](#4-streaming-and-persistence) | The hub; Postgres; the git VM | Every event is a row with a gapless `seq` before any client sees it. The stream is that table read forward (SSE, `Last-Event-ID`). The workspace is a branch, pushed after every turn. | Reconnect, replay and a hub restart are the same read. |
+| [3. Compute](#3-compute) | sosad: one cloud-hypervisor microVM per agent, no network interface | VMs come from a baked image in seconds. Runs past capacity wait as `queued` rows; a scheduler claims the oldest under a lock. | A hub leases each Run it drives; a dead hub's Runs are adopted and their step run again. A dead VM is made again from the Run's branch. |
+| [4. Streaming and persistence](#4-streaming-and-persistence) | The hub; Postgres; the git VM | Every event is a row with a gapless `seq` before any client sees it. The stream is that table read forward (SSE, `Last-Event-ID`). The workspace is a branch, pushed every two minutes during a turn and when it ends. | Reconnect, replay and a hub restart are the same read. A VM lost mid-turn costs the work since the last checkpoint. |
 
 ## At 300 engineers
 
@@ -202,7 +202,7 @@ one pushed.
 | If this fails | Then |
 | --- | --- |
 | Hub process | Runs keep their rows; the restarted hub adopts them after the lease lapses. An agent's turn already under way in a VM keeps going; the adopted step sends a "you were interrupted, carry on" turn in the same conversation. |
-| An agent VM | sosad restarts it (three times in ten minutes); the step retries. The work is on the VM's disk and, after each turn, on the branch. |
+| An agent VM | sosad restarts it (three times in ten minutes); the step retries. The work is on the VM's disk and, at each checkpoint and after each turn, on the branch. A VM that is gone is made again from the branch: what is lost is the work since the last checkpoint (section 4). |
 | sosad | Boxes that were up come back when it restarts; steps retry meanwhile. |
 | git VM | Steps that touch it retry; a Run fails after its retries with the forge's error, and can be run again. |
 | db VM | The hub can do nothing and says so (503). Runs resume from their rows when it is back. It is the one component with no stand-in here: see Limits. |
@@ -240,7 +240,16 @@ the token is a header and not in a URL.
 **Durable traces.** The trace is in Postgres before any client sees it. sosad also keeps each box's own transcript.
 
 **Durable workspace.** The workspace is a git branch on the git VM. After every turn the hub commits whatever is in
-the working tree and pushes it; when a Run fails or is cancelled it does so once more before the VM goes. The
+the working tree and pushes it; when a Run fails or is cancelled it does so once more before the VM goes.
+
+**Checkpoints inside a turn.** A turn can run for an hour, and a VM can die at minute 55. So while the programmer's
+turn runs, every `limits.checkpoint_s` seconds (120 unless set) the hub snapshots the working tree in the VM and
+pushes it to the Run's branch ([`factory/checkpoint.py`](factory/checkpoint.py)): a commit whose parent is the
+agent's HEAD and whose tree is the working tree, built in an index of its own so the agent's index, HEAD and files
+are not written while it works. A VM made in place of a lost one checks that branch out, and the agent is told the
+last commit is its uncommitted work as it stood. A turn that ends normally pushes the agent's own HEAD over the
+checkpoint, so a Run that was never interrupted has none in its history. What a lost VM costs is the work since
+the last checkpoint, not the turn. The
 merge request, the reviewer's comments and verdicts, and the merge live on the forge.
 
 **The pull request.** The hub opens it as the factory's programmer bot once the branch has a commit, with the
@@ -300,6 +309,11 @@ Two things here are not among the four steps, and are written up in [docs/beyond
   writes under its own name; a service account's goes through `api.atlassian.com` by the site's cloud id. A merged ticket
   moves to the status the factory names, or with none named to the site's done status. Both the comment and the
   move have been exercised against a real site.
+- **Checkpoints are not yet exercised on the host.** The script is tested against real git repositories (the
+  unit tests) and the loop against a stub VM; no VM has been killed mid-turn here to watch a Run restart from one.
+  A checkpoint saves files, not the agent's conversation: the VM made in place of a lost one has the ticket and
+  the branch, and not what the agent had worked out. Only the programmer's turns are checkpointed; a reviewer's
+  turn that is lost is run again.
 - **The hub polls the forge** after each step instead of taking its webhooks, so a person's review on a merge
   request is not yet an input to a Run.
 - **The forge's pages are public behind its sign-in** (`services.git.public_url`, a second hostname on the same
@@ -347,7 +361,7 @@ python3 -m unittest discover -s tests -v      # the app tests are skipped where 
 ```
 factory.yaml            the topology
 factory/                the hub: hub.py (HTTP), intake.py, engine.py (scheduler and steps), chat.py (orchestrator),
-                        apps.py (served apps), selfdeploy.py (the hub's own code), share.py (a run's read-only link), policy.py, db.py, forge.py, jira.py, sosa.py, config.py, up.py, cli.py
+                        apps.py (served apps), selfdeploy.py (the hub's own code), share.py (a run's read-only link), checkpoint.py (the workspace saved mid-turn), policy.py, db.py, forge.py, jira.py, sosa.py, config.py, up.py, cli.py
 stacks/                 what goes in each kind of VM: postgres, forge, programmer, reviewer, orchestrator, app
                         (_common/tools: fwd and mr, shared by the programmer and the reviewer)
 templates/              what a new repository can start from: python-web, static-site

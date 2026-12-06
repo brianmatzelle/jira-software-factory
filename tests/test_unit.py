@@ -461,5 +461,98 @@ class Share(unittest.TestCase):
         self.assertEqual((out["issue"], out["state"], out["factory"]), ("KAN-13", "merged", "Starting"))
 
 
+class Checkpoint(unittest.TestCase):
+    """The script, run with git as it would be in the programmer's VM: a clone, its remote, an agent mid-change."""
+
+    def git(self, *a, cwd=None):
+        return subprocess.run(["git", *a], cwd=cwd or self.work, check=True, capture_output=True, text=True).stdout.strip()
+
+    def checkpoint(self, cwd=None):
+        from factory import checkpoint
+        r = subprocess.run(["bash", "-c", checkpoint.script("factory/kan-1", "main", "KAN-1")], cwd=cwd or self.work, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip().split()[-1]
+
+    def write(self, name, text):
+        with open(os.path.join(self.work, name), "w") as f:
+            f.write(text)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        self.origin, self.work = os.path.join(self.d, "origin.git"), os.path.join(self.d, "work")
+        os.environ.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+        self.git("init", "-q", "--bare", "-b", "main", self.origin, cwd=self.d)
+        self.git("clone", "-q", self.origin, self.work, cwd=self.d)
+        self.write("a.txt", "one\n")
+        self.write(".gitignore", "*.pyc\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "start")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-B", "factory/kan-1", "origin/main")
+
+    def remote(self):
+        out = self.git("ls-remote", self.origin, "refs/heads/factory/kan-1", cwd=self.d)
+        return out.split()[0] if out else None
+
+    def test_nothing_done_yet_pushes_nothing(self):
+        self.assertEqual(self.checkpoint(), "same")
+        self.assertIsNone(self.remote())
+
+    def test_uncommitted_work_reaches_the_remote_and_the_agents_git_state_is_untouched(self):
+        self.write("a.txt", "one\ntwo\n")                 # changed, not staged
+        self.write("b.txt", "new\n")                        # untracked
+        self.write("c.txt", "staged\n")
+        self.git("add", "c.txt")                            # staged by the agent
+        self.write("junk.pyc", "x")                         # ignored
+        head, status = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")
+        sha = self.checkpoint()
+        self.assertEqual(self.remote(), sha)
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, status))
+        self.assertEqual(self.git("rev-parse", sha + "^"), head)
+        self.assertEqual(sorted(self.git("ls-tree", "-r", "--name-only", sha).split()), [".gitignore", "a.txt", "b.txt", "c.txt"])
+        self.assertEqual(self.git("show", sha + ":a.txt"), "one\ntwo")
+        self.assertIn("KAN-1: checkpoint", self.git("log", "-1", "--format=%s", sha))
+
+    def test_a_vm_made_in_place_of_a_lost_one_starts_from_the_checkpoint(self):
+        self.write("a.txt", "one\ntwo\n")
+        self.git("commit", "-q", "-am", "the agent's own commit")
+        self.write("b.txt", "half done\n")
+        sha = self.checkpoint()
+        fresh = os.path.join(self.d, "fresh")              # what engine.prepare does in a new VM
+        self.git("clone", "-q", self.origin, fresh, cwd=self.d)
+        self.git("checkout", "-q", "-f", "-B", "factory/kan-1", "origin/factory/kan-1", cwd=fresh)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=fresh), sha)
+        with open(os.path.join(fresh, "b.txt")) as f:
+            self.assertEqual(f.read(), "half done\n")
+        self.assertEqual(self.git("log", "--format=%s", "origin/main..HEAD", cwd=fresh).split("\n")[1], "the agent's own commit")
+
+    def test_nothing_new_since_the_last_one_pushes_nothing_and_new_work_does(self):
+        self.write("b.txt", "1\n")
+        first = self.checkpoint()
+        self.assertEqual(self.checkpoint(), "same")
+        self.write("b.txt", "2\n")
+        second = self.checkpoint()
+        self.assertNotIn(second, ("same", first))
+        self.assertEqual(self.remote(), second)
+        self.assertEqual(self.git("rev-parse", second + "^"), self.git("rev-parse", "HEAD"))   # not stacked on the first
+
+    def test_committed_work_with_a_clean_tree_is_pushed_as_it_is(self):
+        self.write("a.txt", "one\ntwo\n")
+        self.git("commit", "-q", "-am", "done")
+        self.assertEqual(self.checkpoint(), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
+
+    def test_the_turns_own_push_replaces_the_checkpoint(self):
+        self.write("b.txt", "wip\n")
+        ck = self.checkpoint()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "KAN-1: work in progress")      # engine.push, when the turn ends
+        self.git("push", "-q", "-f", "origin", "HEAD:refs/heads/factory/kan-1")
+        self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
+        self.assertNotIn(ck, self.git("rev-list", "HEAD").split())
+
+
 if __name__ == "__main__":
     unittest.main()

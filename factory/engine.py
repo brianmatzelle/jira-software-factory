@@ -9,11 +9,14 @@ A run is a row; this is what moves it. Nothing here is remembered between steps 
 events, so every step can be run again from the top: each one looks at what is already true (the VM exists, the
 branch is pushed, the merge request is open, the reviewer's verdict on this commit is in) and does only the rest.
 That is the whole recovery story. A hub that dies stops renewing its runs' leases; a minute later the scheduler
-(this one restarted, or another) adopts them and runs the current step again.
+(this one restarted, or another) adopts them and runs the current step again. A VM that dies takes only what was
+done since the last checkpoint: while the programmer's turn runs, its working tree is pushed to the run's branch
+every `limits.checkpoint_s` seconds (checkpoint.py), and the VM made in its place starts from that.
 
 Capacity: at most `capacity.runs` runs are under way. The rest stay `queued` in Postgres, in order, and one is
 claimed whenever a slot frees. Runs with the same group key (one VM per repository, say) go one at a time.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -26,7 +29,7 @@ import traceback
 
 import psycopg
 
-from . import config, forge as forgemod, jira, sosa as sosamod
+from . import checkpoint, config, forge as forgemod, jira, sosa as sosamod
 from .db import LIVE, TERMINAL
 from .sosa import q
 
@@ -343,6 +346,40 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         sha, n = out.strip().split()[-2:]
         return sha, int(n)
 
+    @contextlib.contextmanager
+    def checkpoints(self, run, box):
+        """For as long as the block runs (a programmer's turn), the working tree goes to the run's branch every
+        `limits.checkpoint_s` seconds. Over, and no checkpoint in flight, before the block's caller pushes."""
+        every = int(self.cfg["limits"].get("checkpoint_s") or 0)
+        if every <= 0:
+            yield
+            return
+        rid, stop = run["id"], threading.Event()
+        sh = checkpoint.script(run["branch"], run["base"], run["issue_key"])
+
+        def loop():
+            failing = False
+            while not stop.wait(every):
+                try:
+                    out = self.sosa.sh(box, sh, user="sosa", cwd="/srv/work", timeout=240).split()
+                    if out and out[-1] != "same":
+                        self.db.emit(rid, "status", {"text": f"checkpoint {out[-1][:10]}: the work so far is on the branch {run['branch']}"})
+                    failing = False
+                except Exception as e:  # noqa: BLE001  a checkpoint missed is tried again; the turn doesn't depend on it
+                    if not failing:     # said once, not every time, while it goes on failing
+                        try:
+                            self.db.emit(rid, "status", {"text": f"a checkpoint could not be pushed ({str(e)[:200]}); trying again in {every} s"})
+                        except Exception:  # noqa: BLE001
+                            pass
+                    failing = True
+        t = threading.Thread(target=loop, daemon=True, name=f"checkpoint-{rid}")
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            t.join(270)
+
     # ------------------------------------------------------------------ a turn, into the trace
     def turn(self, run, box, text, role):
         """One turn of an agent, every event of it written to the run's trace as it comes. -> the final event.
@@ -432,10 +469,13 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
                       "`mr comment -m ...` saying what you did about each. Then end with your summary.")
         elif self.turns_so_far(rid, "programmer"):
             text = ("The factory was interrupted while you were working on this ticket; you may have been mid-change. Look at "
-                    "`git status` and `git log` to see where you are, then carry on and finish.\n\n" + ticket)
+                    "`git status` and `git log` to see where you are, then carry on and finish. If the last commit is "
+                    f"\"{checkpoint.message(run['issue_key'])}\", this VM replaced one that was lost: that commit is the work you "
+                    "had not committed yet, as it stood. Check it over and keep going from it.\n\n" + ticket)
         else:
             text = ticket + "\n\nDo what the ticket asks. Commit your work on this branch, run the tests, and end with your summary."
-        final = self.turn(run, box, text, "programmer")
+        with self.checkpoints(run, box):
+            final = self.turn(run, box, text, "programmer")
         sha, ahead = self.push(run, box)
         if ahead == 0:
             raise Fatal("the programmer made no change to the branch. Its last words: " + str(final.get("text") or "")[-400:])

@@ -21,6 +21,7 @@ def load(path=None):
     lim.setdefault("review_rounds", 3)
     lim.setdefault("step_retries", 2)
     lim.setdefault("lease_s", 60)
+    lim.setdefault("checkpoint_s", 120)             # how often a programmer's turn is checkpointed to its branch; 0 for never
     os.makedirs(c["hub"]["home"], mode=0o700, exist_ok=True)
     return c
 
