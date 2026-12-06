@@ -9,7 +9,7 @@
     policy new-repo NAME [--template T] [--description "..."]
                         ask for a new repository; the hub makes it when the turn ends, before it applies the policy,
                         so the same turn's policy may route to it
-    policy waiting      the tickets no route fits, waiting for you to place them
+    policy waiting      the tickets no route fits, waiting for you to place them, and the repositories there are now
     policy assign KEY REPO [--why "..."]
                         send a waiting ticket to a repository; its run starts when the turn ends
     policy hold KEY --why "..."
@@ -93,7 +93,8 @@ def main():
     if cmd in ("assign", "hold"):
         return place(cmd, sys.argv[2:])
     if cmd == "waiting":
-        return print(json.dumps(json.load(open(STATE)).get("waiting_for_you", []), indent=1))
+        state = json.load(open(STATE))        # beside the repositories as they are now: one may have been added since the last turn
+        return print(json.dumps({"repos": state.get("repos", []), "waiting_for_you": state.get("waiting_for_you", [])}, indent=1))
     if cmd == "state":
         print(open(STATE).read())
     elif cmd == "show":

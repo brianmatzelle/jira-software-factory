@@ -25,7 +25,8 @@ def box_name(fid):
 
 ASK_AT_ONCE = 10        # tickets handed to the orchestrator in one turn; the rest are asked about in the next
 DISPATCH = ("""[From the factory, not the owner.] {n} ticket(s) moved to the trigger status and no route fits: {keys}. """
-            """They are under `waiting_for_you` in `policy state`, with their descriptions. Place each one now: """
+            """They are under `waiting_for_you` in `policy state`, with their descriptions. The factory's repositories as they are """
+            """now (they may have changed since you last looked): {repos}. Place each one now: """
             """`policy assign KEY REPO --why "..."` starts its run when this turn ends; `policy hold KEY --why "..."` """
             """when no repository is right for it. Nobody is here to answer a question, so decide. Then say in a line """
             """or two per ticket what you did and why: the owner reads this later.""")
@@ -213,7 +214,9 @@ class Chat:
                                                   f"{'it' if len(issues) == 1 else 'them'}. The orchestrator is asked where "
                                                   f"{'it goes' if len(issues) == 1 else 'they go'}."), "dispatch": [i["key"] for i in issues]})
             self.db.q("SELECT pg_notify('board', %s)", fid)
-            done = self.turn(fac, DISPATCH.format(keys=keys, n=len(issues)), "the factory", send, issues)
+            repos = "; ".join(f"{r['name']} ({r['description'] or 'no description'})" for r in self.db.q(
+                "SELECT name, description FROM repos WHERE factory_id = %s ORDER BY name", fid)) or "none"
+            done = self.turn(fac, DISPATCH.format(keys=keys, n=len(issues), repos=repos), "the factory", send, issues)
             left = [i for i in issues if i["id"] not in done]
             if left:
                 self.db.q("UPDATE issues SET dispatch = 'held', dispatch_note = %s, dispatch_at = now() WHERE id = ANY(%s) AND dispatch = 'asking'",
