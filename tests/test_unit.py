@@ -975,5 +975,16 @@ class Slim(unittest.TestCase):
         self.assertEqual(jira.slim(s), s)
 
 
+class PrivacyPage(unittest.TestCase):
+    def test_page(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "web", "privacy.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("support@startingsoftware.com", html)
+        self.assertIn("Starting Software", html)
+        self.assertNotIn("<script", html)
+        self.assertNotIn("style=", html)
+
+
 if __name__ == "__main__":
     unittest.main()

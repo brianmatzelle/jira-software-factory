@@ -161,6 +161,7 @@ function renderOauth(oa, j) {
     });
     return b;
   };
+  const privacy = el('p', 'muted small', null), pl = el('a', null, 'Privacy'); pl.href = '/privacy'; pl.target = '_blank'; pl.rel = 'noopener'; privacy.append(pl);
   const kids = [];
   if (oa.connected && !oa.error) {
     box.dataset.state = 'on';
@@ -187,7 +188,7 @@ function renderOauth(oa, j) {
     box.dataset.state = 'off';
     if (oa.error) kids.push(el('p', 'error', oa.error));
     kids.push(connectBtn(oa.error ? 'Connect again' : 'Connect Jira'),
-      el('p', 'muted', "One click: you approve on Atlassian's page, and tickets start arriving. The factory acts in Jira as the person who approves."), err);
+      el('p', 'muted', "One click: you approve on Atlassian's page, and tickets start arriving. The factory acts in Jira as the person who approves."), privacy, err);
     if (manual.dataset.touched !== '1') manual.open = false;
   }
   box.replaceChildren(...kids);

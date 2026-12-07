@@ -123,7 +123,7 @@ Run states: `queued → provisioning → coding ⇄ reviewing → merging → me
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, a shared run, `GET /oauth/jira/callback` (Atlassian's return) and `GET /health`):
+API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health`):
 
 | | |
 | --- | --- |

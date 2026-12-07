@@ -92,3 +92,6 @@ body.shared .trace { max-height: 74vh; }
 details.bare > summary { display: none; }
 #oauth-box { margin-bottom: .4rem; }
 #oauth-box .row { margin: .4rem 0; }
+.prose { max-width: 40rem; margin: 4vh auto; padding: 0 1rem; }
+.prose h2 { margin-top: 1.5rem; }
+.small { font-size: .85rem; }
