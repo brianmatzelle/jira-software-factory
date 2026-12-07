@@ -62,7 +62,7 @@ from .db import J, LIVE, TERMINAL
 WEB = os.path.join(config.REPO, "web")
 DEMO = os.path.join(config.REPO, "demo", "seed")
 SIGNUP = "+signup"                  # the factory id a sign-up's state carries; a real id never starts with +
-STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/join": ("index.html", "text/html; charset=utf-8"), "/privacy": ("privacy.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/join": ("index.html", "text/html; charset=utf-8"), "/privacy": ("privacy.html", "text/html; charset=utf-8"), "/markdown.js": ("markdown.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 MAX_BODY = 2 << 20
 REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")

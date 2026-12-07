@@ -1104,5 +1104,31 @@ class SignupGate(unittest.TestCase):
         self.assertEqual(f.calls, [])
 
 
+class ChatMarkdownAssets(unittest.TestCase):
+    """No JS runtime here, so check the wiring and the renderer's safety rules in the source."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+    def read(self, *p):
+        with open(os.path.join(self.root, *p)) as f:
+            return f.read()
+
+    def test_served_and_loaded_before_app(self):
+        self.assertIn('"/markdown.js": ("markdown.js", "text/javascript")', self.read("factory", "hub.py"))
+        html = self.read("web", "index.html")
+        self.assertLess(html.index("/markdown.js"), html.index("/app.js"))
+
+    def test_renderer_builds_nodes_and_limits_links(self):
+        js = self.read("web", "markdown.js")
+        self.assertNotIn("innerHTML", js)
+        self.assertNotIn("insertAdjacentHTML", js)
+        self.assertIn("https?:", js)
+        self.assertNotIn("javascript:", js)
+
+    def test_chat_renders_orchestrator_only(self):
+        app = self.read("web", "app.js")
+        self.assertIn("renderMarkdown", app)
+        self.assertIn("line.role === 'orchestrator'", app)
+
+
 if __name__ == "__main__":
     unittest.main()

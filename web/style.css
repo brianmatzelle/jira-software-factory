@@ -97,3 +97,15 @@ details.bare > summary { display: none; }
 .prose { max-width: 40rem; margin: 4vh auto; padding: 0 1rem; }
 .prose h2 { margin-top: 1.5rem; }
 .small { font-size: .85rem; }
+
+.msg .md { white-space: normal; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote { margin: .4rem 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: .6rem 0 .3rem; font-size: 1rem; }
+.md h1 { font-size: 1.15rem; } .md h2 { font-size: 1.05rem; }
+.md ul, .md ol { padding-left: 1.4rem; }
+.md code { font: .85em var(--mono); background: color-mix(in srgb, var(--muted) 18%, transparent); padding: .05em .3em; border-radius: 4px; }
+.md pre { white-space: pre; overflow-x: auto; padding: .5rem .6rem; background: color-mix(in srgb, var(--muted) 14%, transparent); border-radius: 6px; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { border-left: 3px solid var(--muted); padding-left: .6rem; color: var(--muted); }
+.md a { color: var(--accent); }

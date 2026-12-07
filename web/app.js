@@ -236,8 +236,10 @@ $('repo-form').addEventListener('submit', async (e) => {
 function chatLine(line) {
   const b = line.body || {}, m = el('div', 'msg ' + line.role);
   m.append(el('span', 'who', line.role === 'you' ? 'you' : line.role === 'orchestrator' ? 'orchestrator' : line.role === 'policy' ? 'policy applied' : 'factory'));
-  if (b.parts && b.parts.length) for (const p of b.parts) m.append(p.text != null ? document.createTextNode(p.text.trim() + '\n') : el('span', 'step', '$ ' + p.step));
-  else m.append(document.createTextNode(b.text || ''));
+  const md = (t) => window.renderMarkdown ? window.renderMarkdown(t) : document.createTextNode(t);
+  const rich = line.role === 'orchestrator'; // the model writes markdown; what people type stays as typed
+  if (b.parts && b.parts.length) for (const p of b.parts) m.append(p.text != null ? (rich ? md(p.text.trim()) : document.createTextNode(p.text.trim() + '\n')) : el('span', 'step', '$ ' + p.step));
+  else m.append(rich ? md(b.text || '') : document.createTextNode(b.text || ''));
   if (b.error) m.append(el('span', 'step', 'stopped: ' + b.error));
   return m;
 }
@@ -264,6 +266,12 @@ $('chat-form').addEventListener('submit', async (e) => {
   const text = $('chat-text').value.trim(); if (!text) return;
   $('chat-text').value = ''; growChat(); $('chat-send').disabled = true; chatting = true;
   const box = $('chat'); let live = null;
+  // streamed text is re-rendered as markdown as it grows, in a node that follows the last step line
+  const liveText = (node, t) => {
+    let cur = node.lastChild && node.lastChild.dataset && node.lastChild.dataset.raw != null ? node.lastChild : null;
+    if (!cur) { cur = el('div'); cur.dataset.raw = ''; node.append(cur); }
+    cur.dataset.raw += t; cur.replaceChildren(window.renderMarkdown(cur.dataset.raw));
+  };
   const say = (node) => { box.append(node); box.scrollTop = box.scrollHeight; };
   try {
     const r = await fetch('/v1/chat', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
@@ -278,7 +286,7 @@ $('chat-form').addEventListener('submit', async (e) => {
         const ev = JSON.parse(raw);
         if (ev.type === 'line') { if (ev.line.role === 'orchestrator' && live) { live.remove(); live = null; } say(chatLine(ev.line)); }
         else if (ev.type === 'status' && ev.text) { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(el('span', 'step', ev.text)); }
-        else if (ev.type === 'delta') { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(document.createTextNode(ev.text)); box.scrollTop = box.scrollHeight; }
+        else if (ev.type === 'delta') { if (!live) { live = el('div', 'msg orchestrator'); say(live); } liveText(live, ev.text); box.scrollTop = box.scrollHeight; }
         else if (ev.type === 'tool') { if (!live) { live = el('div', 'msg orchestrator'); say(live); } live.append(el('span', 'step', '$ ' + (ev.input_summary || ev.name))); }
         else if (ev.type === 'error') { say(el('div', 'msg system', ev.message)); }
       }
