@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -262,3 +263,51 @@ def emit(a):
     if a.twice:
         print(*send(a.url, a.secret, p, did, retry=1), "(the same delivery again)")
     return 0
+
+
+# -- what the factory says on a ticket as a run goes (pure: the engine passes the values)
+def mr_text(number, repo, public_url, path):
+    """`merge request !N in REPO`, with its URL when the forge has a public one."""
+    pub = (public_url or "").rstrip("/")
+    return f"merge request !{number} in {repo}" + (f" ({pub}{path})" if pub and path else "")
+
+
+def quoted(text, most=1500):
+    """Agent-written text (Markdown) inside a no-format block, so Jira's wiki markup leaves it alone."""
+    t = re.sub(r"\{noformat[^}]*\}", "", str(text or "").strip(), flags=re.I).strip()
+    if not t:
+        return "(nothing written)"
+    if len(t) > most:
+        t = t[:most].rstrip() + " […]"
+    return "{noformat}\n" + t + "\n{noformat}"
+
+
+def text_queued(run_id, repo, trace):
+    return f"The factory received this: run {run_id} for {repo} is queued and starts when a slot is free. Live trace: {trace}"
+
+
+def text_started(run_id, repo, branch, trace):
+    return f"The factory started on this: run {run_id}, in {repo} on the branch {branch}. Live trace: {trace}"
+
+
+def text_opened(mr, summary):
+    return f"The programmer opened {mr}; it is with the reviewer now. Its summary:\n" + quoted(summary)
+
+
+def text_pushed(feedback, rounds, base):
+    kind = (feedback or {}).get("kind")
+    if kind == "review":
+        what = f"The programmer pushed changes answering the review (round {rounds}); it is with the reviewer again."
+    elif kind == "conflict":
+        what = f"The programmer rebased onto {base}; it is with the reviewer again."
+    else:
+        what = "The programmer pushed more work; it is with the reviewer again."
+    return what
+
+
+def text_review(rounds, most, body):
+    return f"The reviewer asked for changes (round {rounds} of {most}); it is back with the programmer. The review:\n" + quoted(body)
+
+
+def text_conflict(number, base):
+    return f"Merge request {number} conflicts with {base}, which moved in the meantime; it is back with the programmer to rebase."

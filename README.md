@@ -222,6 +222,13 @@ ticket to `<hub>/#run=<id>`, the factory's page with that run selected and strea
 (Jira's `globalId` is `factory=<id>&issue=<key>`), updated in place, so it points at the newest run. Opening it needs
 the factory's key in that browser; the page asks for it and then lands on the run.
 
+**Comments on the ticket.** With write-back on, the ticket also hears from the factory as the run goes: a comment when
+the run is queued (only if it has to wait for a slot) or starts, when the merge request is opened, at each round of
+review (and each push answering it), on a merge conflict, and when the run ends. Each is posted at most once per run
+(a step run again after a failure, or a run picked up by a restarted hub, does not repeat it), and a comment that
+fails is tried once and not retried. Text an agent wrote is quoted in a no-format block so Jira's markup leaves it
+alone. Each comment is a `jira` line in the run's trace.
+
 **A link for someone without the key.** "Share" on a run gives `<hub>/#share=<token>`: that run's trace, live or
 finished, read-only, and nothing else of the factory ([`factory/share.py`](factory/share.py)). The token is a
 random column on the Run's row, "Stop sharing" clears it, and the link's two reads (`GET /v1/shared/{token}` and
@@ -324,6 +331,8 @@ Two things here are not among the four steps, and are written up in [docs/beyond
   writes under its own name; a service account's goes through `api.atlassian.com` by the site's cloud id. A merged ticket
   moves to the status the factory names, or with none named to the site's done status. Both the comment and the
   move have been exercised against a real site.
+  The progress comments (queued or started, merge request opened, each review round, a conflict) are posted at most once
+  each, and one that fails is not retried: a run never waits on Jira.
 - **A checkpoint saves files, not the agent's conversation.** The VM made in place of a lost one has the ticket and
   the branch, and not what the agent had worked out, so it reads its own work before going on. Only the
   programmer's turns are checkpointed; a reviewer's turn that is lost is run again.

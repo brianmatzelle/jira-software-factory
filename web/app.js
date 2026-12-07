@@ -366,6 +366,7 @@ function traceEvent(kind, d) {
     else if (kind === 'tool') text = `${d.name} ${d.summary}`.trim();
     else if (kind === 'pr') text = `merge request !${d.number} ${d.action}` + (d.title ? `: ${d.title}` : '');
     else if (kind === 'review') { cls += d.verdict === 'approved' ? '' : ' changes'; text = `review by ${d.by}: ${d.verdict === 'approved' ? 'APPROVED' : 'CHANGES REQUESTED'}\n${d.body}` + (d.comments || []).map((c) => `\n  ${c.path}:${c.line || '?'}  ${c.body}`).join(''); }
+    else if (kind === 'jira') { if (d.told) text = 'Jira ticket was told: ' + String(d.text || '').split('\n')[0]; else if (d.error) text = "Jira wasn't told (" + d.error + ')'; else return; }
     else if (kind === 'error') text = d.text + (d.retry_in_s ? `  (try ${d.try} of ${d.of}; again in ${d.retry_in_s} s)` : '');
     else text = JSON.stringify(d);
     t.append(el('p', cls, text));

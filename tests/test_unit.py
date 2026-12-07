@@ -1130,5 +1130,105 @@ class ChatMarkdownAssets(unittest.TestCase):
         self.assertIn("line.role === 'orchestrator'", app)
 
 
+class TellingJira(unittest.TestCase):
+    """What the factory says on a ticket as a run goes: the texts, and say_jira's once-only, never-raising post."""
+
+    def test_texts(self):
+        mr = jira.mr_text(12, "repo", "https://git.x/", "/o/repo/pulls/12")
+        self.assertEqual(mr, "merge request !12 in repo (https://git.x/o/repo/pulls/12)")
+        self.assertEqual(jira.mr_text(12, "repo", "", "/o/repo/pulls/12"), "merge request !12 in repo")
+        self.assertEqual(jira.mr_text(12, "repo", None, "/o/repo/pulls/12"), "merge request !12 in repo")
+        self.assertEqual(jira.text_queued(5, "repo", "T"), "The factory received this: run 5 for repo is queued and starts when a slot is free. Live trace: T")
+        self.assertEqual(jira.text_started(5, "repo", "b", "T"), "The factory started on this: run 5, in repo on the branch b. Live trace: T")
+        self.assertEqual(jira.text_opened(mr, "done *it*"),
+                         f"The programmer opened {mr}; it is with the reviewer now. Its summary:\n{{noformat}}\ndone *it*\n{{noformat}}")
+        self.assertEqual(jira.text_pushed({"kind": "review"}, 2, "main"), "The programmer pushed changes answering the review (round 2); it is with the reviewer again.")
+        self.assertEqual(jira.text_pushed({"kind": "conflict"}, 2, "main"), "The programmer rebased onto main; it is with the reviewer again.")
+        self.assertEqual(jira.text_pushed(None, 2, "main"), "The programmer pushed more work; it is with the reviewer again.")
+        self.assertEqual(jira.text_review(1, 3, "fix it"),
+                         "The reviewer asked for changes (round 1 of 3); it is back with the programmer. The review:\n{noformat}\nfix it\n{noformat}")
+        self.assertEqual(jira.text_conflict(7, "main"), "Merge request 7 conflicts with main, which moved in the meantime; it is back with the programmer to rebase.")
+
+    def test_quoted(self):
+        self.assertEqual(jira.quoted("  hi  "), "{noformat}\nhi\n{noformat}")
+        q = jira.quoted("a {noformat} b {NoFormat} c")
+        self.assertEqual(q.lower().count("{noformat}"), 2)
+        self.assertEqual(q, "{noformat}\na  b  c\n{noformat}")
+        q = jira.quoted("x" * 50, most=10)
+        self.assertEqual(q, "{noformat}\n" + "x" * 10 + " […]\n{noformat}")
+        self.assertEqual(jira.quoted(""), "(nothing written)")
+        self.assertEqual(jira.quoted(" \n "), "(nothing written)")
+        self.assertEqual(jira.quoted(None), "(nothing written)")
+
+    def engine(self, client=None, lookup_raises=False):
+        import types
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            sys.modules["psycopg"] = types.ModuleType("psycopg")
+        from factory import engine
+        events = []
+
+        class DB:
+            def one(s, sql, rid, step):
+                if lookup_raises:
+                    raise RuntimeError("db away")
+                return {"x": 1} if any(e[0] == rid and e[1] == "jira" and e[2]["step"] == step for e in events) else None
+
+            def emit(s, rid, kind, data):
+                events.append((rid, kind, data))
+
+        e = engine.Engine.__new__(engine.Engine)
+        e.db = DB()
+        e.jira_client = lambda run: client
+        return e, events
+
+    class Client:
+        def __init__(self, ok=True, boom=None):
+            self.ok, self.boom, self.sent = ok, boom, []
+
+        def comment(self, key, text):
+            if self.boom:
+                raise self.boom
+            self.sent.append((key, text))
+
+    RUN = {"id": 3, "issue_key": "KAN-1"}
+
+    def test_posts_once(self):
+        c = self.Client()
+        e, ev = self.engine(c)
+        e.say_jira(self.RUN, "started", "hello")
+        e.say_jira(self.RUN, "started", "hello")
+        self.assertEqual(c.sent, [("KAN-1", "hello")])
+        self.assertEqual(ev, [(3, "jira", {"step": "started", "text": "hello", "told": True})])
+
+    def test_steps_each_post(self):
+        c = self.Client()
+        e, ev = self.engine(c)
+        e.say_jira(self.RUN, "a", "1")
+        e.say_jira(self.RUN, "b", "2")
+        self.assertEqual(len(c.sent), 2)
+        self.assertEqual(len(ev), 2)
+
+    def test_failure_is_not_retried(self):
+        c = self.Client(boom=RuntimeError("nope"))
+        e, ev = self.engine(c)
+        e.say_jira(self.RUN, "a", "1")
+        e.say_jira(self.RUN, "a", "1")
+        self.assertEqual(ev, [(3, "jira", {"step": "a", "told": False, "error": "nope"})])
+
+    def test_no_write_back(self):
+        c = self.Client(ok=False)
+        e, ev = self.engine(c)
+        e.say_jira(self.RUN, "a", "1")
+        self.assertEqual(c.sent, [])
+        self.assertEqual(ev, [(3, "jira", {"step": "a", "told": False})])
+
+    def test_database_raises(self):
+        e, ev = self.engine(self.Client(), lookup_raises=True)
+        e.say_jira(self.RUN, "a", "1")
+        self.assertEqual(ev, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -76,6 +76,7 @@ class Engine:
             try:
                 self.adopt()
                 self.claim()
+                self.tell_queued()
                 if time.time() - self.swept > 60:
                     self.swept = time.time()
                     self.sweep()
@@ -263,6 +264,44 @@ class Engine:
         except Exception as e:  # noqa: BLE001  the run doesn't depend on Jira
             self.db.emit(rid, "status", {"text": f"Jira wasn't given the link ({str(e)[:200]})"})
 
+    def say_jira(self, run, step, text):
+        """A comment on the run's ticket, at most once per (run, step); the event is the mark. Never raises."""
+        try:
+            rid = run["id"]
+            if self.db.one("SELECT 1 AS x FROM run_events WHERE run_id = %s AND kind = 'jira' AND data->>'step' = %s", rid, step):
+                return
+            try:
+                c = self.jira_client(run)
+                if c.ok:
+                    c.comment(run["issue_key"], text)
+                    data = {"step": step, "text": text, "told": True}
+                else:
+                    data = {"step": step, "told": False}
+            except Exception as e:  # noqa: BLE001  the run doesn't depend on Jira; tried once
+                data = {"step": step, "told": False, "error": str(e)[:200]}
+            self.db.emit(rid, "jira", data)
+        except Exception as e:  # noqa: BLE001
+            log(f"run {run.get('id') if isinstance(run, dict) else '?'}: say_jira {step}: {type(e).__name__}: {e}")
+
+    def trace_url(self, run):
+        return jira.run_url(self.cfg["hub"]["public_url"], run["id"])
+
+    def mr_text(self, run, number=None):
+        return jira.mr_text(number or run["pr_number"], run["repo"], self.cfg["services"]["git"].get("public_url"), run["pr_url"])
+
+    def tell_queued(self):
+        """Runs still waiting for a slot are told to their ticket once."""
+        rows = self.db.q("SELECT id FROM runs r WHERE state = 'queued' AND NOT cancel_requested AND NOT EXISTS ("
+                         "SELECT 1 FROM run_events e WHERE e.run_id = r.id AND e.kind = 'jira' AND e.data->>'step' = 'queued') "
+                         "ORDER BY queued_at, id")
+        for r in rows or []:
+            try:
+                run = self.load(r["id"])
+                if run is not None:
+                    self.say_jira(run, "queued", jira.text_queued(run["id"], run["repo"], self.trace_url(run)))
+            except Exception as e:  # noqa: BLE001  one bad run doesn't stop the others
+                log(f"run {r['id']}: tell_queued: {type(e).__name__}: {e}")
+
     def tell_jira(self, run):
         try:
             conf = self.jira_conf(run)
@@ -270,8 +309,7 @@ class Engine:
             if not c.ok:
                 return
             # the merge request (its page on the forge needs the factory's sign-in) and the run's trace
-            pub = (self.cfg["services"]["git"].get("public_url") or "").rstrip("/")
-            mr = f"merge request !{run['pr_number']} in {run['repo']}" + (f" ({pub}{run['pr_url']})" if pub and run["pr_url"] else "") if run["pr_number"] else None
+            mr = self.mr_text(run) if run["pr_number"] else None
             where = f"{self.cfg['hub']['public_url']}/ (run {run['id']})"
             if run["state"] == "merged":
                 app = self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s AND live_sha IS NOT NULL", run["factory_id"], run["repo"])
@@ -448,6 +486,7 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
 
     # ------------------------------------------------------------------ the steps
     def step_provisioning(self, run):
+        self.say_jira(run, "started", jira.text_started(run["id"], run["repo"], run["branch"], self.trace_url(run)))
         box = self.box_name(run, "programmer")
         self.ensure_box(run, box, "programmer")
         self.db.q("UPDATE runs SET box = %s WHERE id = %s", box, run["id"])
@@ -500,9 +539,12 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
                     + f"\n\n_Opened by the software factory, run {rid}._")
             pr = dev.open_pr(run["forge_path"], run["branch"], run["base"], f"{run['issue_key']}: {run['summary']}"[:250], body)
             self.db.emit(rid, "pr", {"number": pr["number"], "title": pr["title"], "action": "opened", "head": sha})
+            mr = jira.mr_text(pr["number"], run["repo"], self.cfg["services"]["git"].get("public_url"), f"/{run['forge_path']}/pulls/{pr['number']}")
+            self.say_jira(run, "opened", jira.text_opened(mr, summary))
         elif summary:
             dev.comment(run["forge_path"], pr["number"], summary)
             self.db.emit(rid, "pr", {"number": pr["number"], "action": "updated", "head": sha})
+            self.say_jira(run, f"pushed:{sha[:12]}", jira.text_pushed(fb, run["rounds"], run["base"]))
         return "reviewing", {"head_sha": sha, "pr_number": pr["number"], "pr_url": f"/{run['forge_path']}/pulls/{pr['number']}",
                              "feedback": None}
 
@@ -541,6 +583,7 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         most = int(((run["f_policy"] or {}).get("review") or {}).get("rounds") or self.cfg["limits"]["review_rounds"])
         if rounds > most:
             raise Fatal(f"the reviewer still wants changes after {most} round(s); merge request !{n} is left open for a person")
+        self.say_jira(run, f"review:{head[:12]}", jira.text_review(rounds, most, review.get("body")))
         return "coding", {"rounds": rounds, "feedback": {"kind": "review", "body": review.get("body") or "", "comments": comments}}
 
     def step_merging(self, run):
@@ -557,6 +600,7 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
                 if rounds > int(self.cfg["limits"]["review_rounds"]) + 2:
                     raise Fatal(f"merge request !{n} keeps conflicting with {run['base']}; it is left open for a person")
                 self.db.emit(rid, "status", {"text": f"!{n} conflicts with {run['base']}; back to the programmer to rebase"})
+                self.say_jira(run, f"conflict:{rounds}", jira.text_conflict(n, run["base"]))
                 return "coding", {"rounds": rounds, "feedback": {"kind": "conflict"}}
             try:
                 self.forge.merge(path, n, f"{run['issue_key']}: {run['summary']} (!{n})"[:250])
