@@ -24,6 +24,7 @@
 <h2>What the factory receives and keeps</h2>
 <ul>
 <li>From each issue event: the issue's key, summary, description, labels, components, project, type and status, and the address of the issue. These are kept so the factory can show you its tickets and their runs.</li>
+<li>The Atlassian account id of the person who connected the site, so that person can sign in to the factory again with Jira.</li>
 <li>The address and Atlassian id of your Jira site, and the keys of the projects the webhook covers.</li>
 <li>The access and refresh tokens Atlassian issues for the connection. They are used only to call Jira for your factory, and are never shown or sent to anyone else.</li>
 <li>What the agents do with a ticket: their messages, the commands they run, the review, and the code itself, which lives in your factory's repositories on our git server.</li>

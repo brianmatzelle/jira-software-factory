@@ -1104,6 +1104,100 @@ class SignupGate(unittest.TestCase):
         self.assertEqual(f.calls, [])
 
 
+class SignInWithJira(unittest.TestCase):
+    def test_me_calls_the_url_with_the_token(self):
+        seen = []
+        got = jo.me("tok", call=lambda m, u, body=None, token=None: seen.append((m, u, token)) or {"account_id": "a1"})
+        self.assertEqual(got, {"account_id": "a1"})
+        self.assertEqual(seen, [("GET", "https://api.atlassian.com/me", "tok")])
+        self.assertIn("read:me", jo.SCOPES.split())
+
+    def test_choice(self):
+        c = welcome.choice
+        self.assertEqual(c(False, None, "a"), "signup")
+        self.assertEqual(c(True, "a", "a"), "signin")
+        self.assertEqual(c(True, "a", "b"), "403")
+        self.assertEqual(c(True, None, "a"), "409")
+        self.assertEqual(c(True, "", "a"), "409")
+
+    def test_a_sign_in_adds_nothing_to_the_counts(self):
+        # the sign-in branch never reaches signup_gate or the counters: the choice alone decides, and counts only move on "signup"
+        import inspect
+        hubmod = _import_hub()
+        if hubmod is None:
+            self.skipTest("factory.hub cannot be imported here")
+        src = inspect.getsource(hubmod.Handler.jira_callback)
+        self.assertLess(src.index('what == "signin"'), src.index("self.signup_gate"))
+        self.assertLess(src.index("return self.redirect"), src.index("self.signup_gate"))
+
+    def _hub(self):
+        hubmod = _import_hub()
+        if hubmod is None:
+            self.skipTest("factory.hub cannot be imported here")
+        import types
+
+        class DB:
+            def __init__(self):
+                self.factories, self.sessions = {hubmod.digest("fct_key"): {"id": "f1"}}, {}
+
+            def one(self, sql, d):
+                if "FROM sessions" in sql:
+                    s = self.sessions.get(d)
+                    return {"id": s[0]} if s and s[1] else None
+                return self.factories.get(d)
+
+            def q(self, sql, *a):
+                if sql.startswith("INSERT INTO sessions"):
+                    self.sessions[a[0]] = (a[1], True)
+                elif sql.startswith("DELETE FROM sessions WHERE token_hash"):
+                    self.sessions.pop(a[0], None)
+
+        h = types.SimpleNamespace(db=DB())
+        h.make_session = lambda fid: hubmod.Hub.make_session(h, fid)
+        return hubmod, h
+
+    def test_factory_by_token(self):
+        hubmod, h = self._hub()
+        find = lambda t: hubmod.Hub.factory_by_token(h, t)  # noqa: E731
+        self.assertEqual(find("fct_key"), {"id": "f1"})
+        self.assertIsNone(find("nope"))
+        self.assertIsNone(find(None))
+        t = h.make_session("f1")
+        self.assertTrue(t.startswith("fcs_"))
+        self.assertEqual(find(t), {"id": "f1"})
+        d = hubmod.digest(t)
+        h.db.sessions[d] = ("f1", False)               # expired
+        self.assertIsNone(find(t))
+        h.db.sessions[d] = ("f1", True)
+        hubmod.Hub.end_session(h, t)                   # deleted
+        self.assertIsNone(find(t))
+
+    def test_welcome_carries_kind(self):
+        hubmod = _import_hub()
+        if hubmod is None:
+            self.skipTest("factory.hub cannot be imported here")
+        import types
+        for put, kind in (({"token": "t", "name": "n", "kind": "session"}, "session"), ({"token": "t", "name": "n"}, "key")):
+            once = welcome.Once()
+            code = once.put(put, 0)
+            sent = []
+
+            class Fake:
+                path = "/v1/welcome"
+                hub = types.SimpleNamespace(welcome=once, apps=None, db=None)
+                body = lambda self: {"code": code}  # noqa: E731
+                reply = lambda self, status, out: sent.append((status, out))  # noqa: E731
+
+            import time
+            real = time.time
+            time.time = lambda: 1
+            try:
+                hubmod.Handler.route(Fake(), "POST")
+            finally:
+                time.time = real
+            self.assertEqual(sent, [(200, {"ok": True, "token": "t", "name": "n", "kind": kind})])
+
+
 class ChatMarkdownAssets(unittest.TestCase):
     """No JS runtime here, so check the wiring and the renderer's safety rules in the source."""
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

@@ -10,7 +10,10 @@
                                        shown once; everything below needs `Authorization: Bearer <token>`. The
                                        factory's orchestrator VM is made at once.
   GET  /oauth/jira/start               sign up with Jira: Atlassian's consent, then a new factory, connected, named for the site
-  POST /v1/welcome     {code}          trade the one-time code (in the page's #welcome=) for the new factory's key, once
+                                       Pressing it again as the person who connected the site signs in to that factory instead
+  POST /v1/welcome     {code}          trade the one-time code (in the page's #welcome=) once for {token, name, kind}: the new
+                                       factory's key (kind "key"), or a 30-day session token (kind "session") for a sign-in
+  DELETE /v1/session                   forget the session this request was made with (nothing under the key)
   GET  /v1/factory                     the factory: webhook URL and secret, repositories, policy, capacity
   PUT  /v1/factory/jira {site,email,token,done_transition}   optional: lets the factory comment on tickets (keeps `oauth`)
   POST/DELETE /v1/factory/jira/oauth      start / remove the OAuth connection;  GET /oauth/jira/callback is Atlassian's return
@@ -178,6 +181,10 @@ class Hub:
         time.sleep(60)
         while True:
             try:
+                self.db.q("DELETE FROM sessions WHERE expires_at <= now()")
+            except Exception as e:  # noqa: BLE001
+                log(f"sessions: {type(e).__name__}: {e}")
+            try:
                 for r in self.db.q("SELECT id FROM factories WHERE jira ? 'oauth'"):
                     try:
                         jiraconn.upkeep(self.db, self.oauth_app, r["id"], self.webhook_url(r["id"]))
@@ -214,7 +221,21 @@ class Hub:
 
     # -- factories
     def factory_by_token(self, token):
-        return self.db.one("SELECT * FROM factories WHERE token_hash = %s", digest(token)) if token else None
+        """The factory a key opens, else the one a session that has not expired opens."""
+        if not token:
+            return None
+        d = digest(token)
+        return (self.db.one("SELECT * FROM factories WHERE token_hash = %s", d)
+                or self.db.one("SELECT f.* FROM sessions s JOIN factories f ON f.id = s.factory_id WHERE s.token_hash = %s AND s.expires_at > now()", d))
+
+    def make_session(self, fid):
+        token = "fcs_" + secrets.token_urlsafe(32)
+        self.db.q("INSERT INTO sessions (token_hash, factory_id, expires_at) VALUES (%s, %s, now() + interval '30 days')", digest(token), fid)
+        return token
+
+    def end_session(self, token):
+        if token:
+            self.db.q("DELETE FROM sessions WHERE token_hash = %s", digest(token))
 
     def make_factory(self, name, invite, where):
         want = config.read_secret(self.cfg, "invite")
@@ -305,7 +326,7 @@ class Hub:
                 "policy": fac["policy"], "policy_version": fac["policy_version"], "set_up": policymod.set_up(fac["policy_version"]),
                 "jira": {"site": j.get("site"), "email": j.get("email"), "done_transition": j.get("done_transition"),
                          "connected": bool(j.get("token")) or bool(oa_ok),
-                         "oauth": {"available": self.oauth_app is not None, "connected": bool(oa), "site": oa.get("site"), "error": oa.get("error"),
+                         "oauth": {"available": self.oauth_app is not None, "connected": bool(oa), "owner": bool(oa.get("account_id")), "site": oa.get("site"), "error": oa.get("error"),
                                    "events": (oa.get("webhook") or {}).get("id") is not None, "projects": (oa.get("webhook") or {}).get("projects") or [],
                                    "webhook_error": (oa.get("webhook") or {}).get("error")}},
                 "capacity": {"runs_at_once": self.cfg["capacity"]["runs"], "under_way": live, "queued": queued},
@@ -602,7 +623,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             res = jiraoauth.resources(tk["access_token"]) or []
             if not res:
                 return self.page(400, "Jira was not connected: the consent covered no Jira site.")
+            who = (jiraoauth.me(tk["access_token"]) or {}).get("account_id")
+            if not isinstance(who, str) or not who:
+                raise KeyError("account_id")
             if signup:
+                row = db.one("SELECT id, name, jira #>> '{oauth,account_id}' AS owner FROM factories WHERE jira #>> '{oauth,cloud_id}' = %s LIMIT 1", str(res[0]["id"]))
+                what = welcomemod.choice(row is not None, row and row["owner"], who)
+                site = res[0].get("url") or "this Jira site"
+                if what == "403":
+                    return self.page(403, f"A factory is already connected to {site} by someone else. Ask them for its key.")
+                if what == "409":
+                    return self.page(409, f'A factory is already connected to {site}, from before signing in with Jira existed. Open it with its key once and press "Turn on sign-in with Jira".')
+                if what == "signin":       # the tokens of this consent are dropped; nothing about the connection changes, no sign-up is counted
+                    code = hub.welcome.put({"token": hub.make_session(row["id"]), "name": row["name"], "kind": "session"}, time.time())
+                    return self.redirect(hub.public + "/#welcome=" + code)
                 no = self.signup_gate(res[0])
                 if no:
                     return self.page(*no)
@@ -619,7 +653,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if row is None:
                     return self.page(400, "This link to connect Jira has expired or isn't ours. Start again from the factory's page.")
                 j = row["jira"] or {}
-                j["oauth"] = {"cloud_id": res[0]["id"], "site": res[0]["url"], "access_token": tk["access_token"],
+                j["oauth"] = {"cloud_id": res[0]["id"], "account_id": who, "site": res[0]["url"], "access_token": tk["access_token"],
                               "refresh_token": tk["refresh_token"], "expires_at": tk["expires_at"], "connected_at": now, "error": None}
                 db.q("UPDATE factories SET jira = %s WHERE id = %s", J(j), fid)
         except jiraoauth.OAuthError as e:
@@ -631,7 +665,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             log(f"factory {fid}: webhook after connecting: {type(e).__name__}: {e}")
         if signup:
-            code = hub.welcome.put({"token": made["token"], "name": made["name"]}, time.time())
+            code = hub.welcome.put({"token": made["token"], "name": made["name"], "kind": "key"}, time.time())
             return self.redirect(hub.public + "/#welcome=" + code)
         return self.redirect(hub.public + "/")
 
@@ -640,7 +674,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if made is None:
             return self.page(400, text)
         log(f"factory {made['id']}: made, but the Jira connection was not stored")
-        code = self.hub.welcome.put({"token": made["token"], "name": made["name"]}, time.time())
+        code = self.hub.welcome.put({"token": made["token"], "name": made["name"], "kind": "key"}, time.time())
         return self.redirect(self.hub.public + "/#welcome=" + code)
 
     def signup_gate(self, resource):
@@ -686,7 +720,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             got = hub.welcome.take(self.body().get("code"), time.time())
             if got is None:
                 return self.reply(404, {"ok": False, "error": "welcome", "message": "that sign-up link has been used or has expired"})
-            return self.reply(200, {"ok": True, "token": got["token"], "name": got["name"]})
+            return self.reply(200, {"ok": True, "token": got["token"], "name": got["name"], "kind": got.get("kind", "key")})
         if method == "GET" and path == "/oauth/jira/start":
             app = hub.oauth_app
             if app is None:
@@ -698,6 +732,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not path.startswith("/v1/"):
             raise Refused(404, "no_route", f"no route {method} {path}")
         fac = self.factory()
+        if path == "/v1/session" and method == "DELETE":
+            auth = self.headers.get("authorization") or ""
+            tok = auth[7:].strip()
+            if tok.startswith("fcs_"):
+                hub.end_session(tok)
+            return self.reply(200, {"ok": True})
         fid = fac["id"]
         if p == ["v1", "factory"] and method == "GET":
             return self.reply(200, hub.factory_view(fac))

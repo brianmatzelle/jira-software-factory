@@ -62,8 +62,10 @@ async function openWelcome(code) {
     const d = await api('POST', '/v1/welcome', { code });
     token = d.token; localStorage.setItem('factory.token', token);
     await open();
-    const n = $('token-once'); n.classList.remove('hidden');
-    n.textContent = 'This factory\'s key, shown once. Keep it: it opens the factory here and is the Bearer token for its API. ' + d.token;
+    if (d.kind !== 'session') {                      // a sign-in's token is a session, not the key: nothing to keep
+      const n = $('token-once'); n.classList.remove('hidden');
+      n.textContent = 'This factory\'s key, shown once. Keep it: it opens the factory here and is the Bearer token for its API. ' + d.token;
+    }
   } catch (err) { show(false); $('signin-error').textContent = err.message; }
 }
 async function open() {
@@ -102,7 +104,10 @@ $('make-form').addEventListener('submit', async (e) => {
     history.replaceState(null, '', '/');
   } catch (err) { $('signin-error').textContent = err.message; }
 });
-$('signout').addEventListener('click', () => { localStorage.removeItem('factory.token'); location.reload(); });
+$('signout').addEventListener('click', async () => {
+  try { await api('DELETE', '/v1/session'); } catch (e) { /* forget the token anyway */ }
+  localStorage.removeItem('factory.token'); location.reload();
+});
 
 // "Waiting for Deploy: KAN-11 (!4), KAN-12 (!5) and 1 other commit", each ticket and merge request a link when there is one to go to.
 function waitingLine(pend, auto, gitUrl) {
@@ -210,6 +215,9 @@ function renderOauth(oa, j) {
     });
     kids.push(form, el('div', 'row'), err);
     kids[kids.length - 2].append(off);
+    if (!oa.owner) {
+      kids.push(el('p', 'muted', 'Signing in with Jira is off for this factory'), connectBtn('Turn on sign-in with Jira'));
+    }
     if (manual.dataset.touched !== '1') manual.open = false;
   } else {
     box.dataset.state = 'off';

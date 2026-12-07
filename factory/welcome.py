@@ -49,3 +49,13 @@ def factory_name(resource):
         return re.sub(r"[^\w .-]", "", name)[:60].strip() or "a factory"
     except Exception:  # noqa: BLE001
         return "a factory"
+
+
+def choice(taken, stored_owner, account_id):
+    """What the callback does for a sign-up's consent: "signup" (the site is free), "signin" (same person), "403"
+    (someone else) or "409" (taken, and no person was stored: connected before sign-in existed)."""
+    if not taken:
+        return "signup"
+    if not stored_owner:
+        return "409"
+    return "signin" if account_id and stored_owner == account_id else "403"

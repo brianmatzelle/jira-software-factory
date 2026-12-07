@@ -123,12 +123,15 @@ Run states: `queued → provisioning → coding ⇄ reviewing → merging → me
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, `GET /oauth/jira/start` (sign up with Jira), `POST /v1/welcome`, a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health` (`{ok, commit, jira_signup, ...}`; `jira_signup` is whether the host has the Jira app's credentials):
+**Security notes: signing in with Jira.** The factory keeps the Atlassian account id of the person who connected the site (`jira.oauth.account_id`; `GET /v1/factory` only says `jira.oauth.owner`). A sign-in by that account makes a session token (`fcs_...`, 30 days, only its sha256 stored in `sessions`) that can do everything the key can; it never changes or reveals the key. Sessions end with "Close factory" (`DELETE /v1/session`) or when they expire; expired rows are swept in the hub's upkeep loop. Sign-in does not count toward the sign-up limits.
+
+API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, `GET /oauth/jira/start` (sign up with Jira), `POST /v1/welcome`, `DELETE /v1/session` (with a session token), a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health` (`{ok, commit, jira_signup, ...}`; `jira_signup` is whether the host has the Jira app's credentials):
 
 | | |
 | --- | --- |
 | `POST /v1/factories {name, invite}` | make a factory (`invite` is the sign-up password) → `{id, token, webhook_url, webhook_secret}`; `/join` is the page for it |
-| `GET /oauth/jira/start`, `POST /v1/welcome {code}` | sign up with Jira: the first sends the browser to Atlassian and, after the consent, the hub makes and connects a factory and sends the browser to `/#welcome=<code>`; the second trades that one-time code (once, five minutes) for `{ok, token, name}` |
+| `GET /oauth/jira/start`, `POST /v1/welcome {code}` | continue with Jira: the first sends the browser to Atlassian and, after the consent, the hub makes and connects a factory, or, when the site's factory was connected by this same Atlassian account, signs in to it (someone else: 403; connected before sign-in existed: 409, open it with its key and press "Turn on sign-in with Jira"); either way the browser goes to `/#welcome=<code>`; the second trades that one-time code (once, five minutes) for `{ok, token, name, kind}`, `kind` being `key` (a new factory's key, shown once) or `session` |
+| `DELETE /v1/session` | forget the session token the request was made with (nothing under the key) |
 | `GET /v1/factory` | the factory as its page shows it: repositories, templates, policy, Jira connection, capacity |
 | `PUT /v1/factory/jira {site, email, token, done_transition?}` | connect Jira for writing back (checked against the site), or disconnect; with only `done_transition` it sets where merged tickets go (`""` clears it) |
 | `POST /v1/factory/jira/oauth`, `DELETE /v1/factory/jira/oauth` | start the OAuth connection (→ `{ok, url}`, the Atlassian page to send the browser to), or remove it |
@@ -372,7 +375,7 @@ factory and get its key, and its orchestrator VM is made at once. In the factory
 connect Jira, and tell the orchestrator how to route. Either press "Connect Jira", or paste the webhook URL and secret into Jira (Settings → System → WebHooks, issue created and updated).
 
 For the button, the hub needs the app: an OAuth 2.0 integration made at developer.atlassian.com/console with the classic Jira
-scopes `read:jira-work`, `write:jira-work` and `manage:jira-webhook`, its callback URL set to `<public_url>/oauth/jira/callback`,
+scopes `read:jira-work`, `write:jira-work`, `manage:jira-webhook` and `read:me` (the User identity API: who approved, so that person can sign in again), its callback URL set to `<public_url>/oauth/jira/callback`,
 and its client id and secret in the hub's home as `jira-oauth.json` (`{"client_id": ..., "client_secret": ...}`, mode 600). Without
 that file the hub runs as before and the page shows only the pasted way.
 

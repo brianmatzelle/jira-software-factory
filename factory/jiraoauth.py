@@ -23,7 +23,8 @@ except ImportError:  # imported as a top-level module (the tests do)
 AUTHORIZE = "https://auth.atlassian.com/authorize"
 TOKEN = "https://auth.atlassian.com/oauth/token"
 RESOURCES = "https://api.atlassian.com/oauth/token/accessible-resources"
-SCOPES = "read:jira-work write:jira-work manage:jira-webhook offline_access"
+ME = "https://api.atlassian.com/me"
+SCOPES = "read:jira-work write:jira-work manage:jira-webhook read:me offline_access"
 EVENTS = ["jira:issue_created", "jira:issue_updated"]
 
 
@@ -106,6 +107,11 @@ def tokens(answer, now):
 
 def resources(access_token, call=http):
     return call("GET", RESOURCES, token=access_token)
+
+
+def me(access_token, call=http):
+    """Who approved the consent: Atlassian's answer, whose account_id is what a factory keeps."""
+    return call("GET", ME, token=access_token)
 
 
 # -- 4. verifying a webhook delivery

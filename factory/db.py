@@ -159,6 +159,14 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS auto boolean NOT NULL DEFAULT true;
 -- A run its owner shared (share.py): whoever has the token may read this run's row and trace, and nothing else.
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS share_token text;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_share ON runs (share_token) WHERE share_token IS NOT NULL;
+-- A browser's way back into a factory after signing in with Jira: a token (stored as its sha256) good until expires_at.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash text PRIMARY KEY,
+  factory_id text REFERENCES factories ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
 """
 
 
