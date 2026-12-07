@@ -123,7 +123,7 @@ Run states: `queued → provisioning → coding ⇄ reviewing → merging → me
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-**Security notes: signing in with Jira.** The factory keeps the Atlassian account id of the person who connected the site (`jira.oauth.account_id`; `GET /v1/factory` only says `jira.oauth.owner`). A sign-in by that account makes a session token (`fcs_...`, 30 days, only its sha256 stored in `sessions`) that can do everything the key can; it never changes or reveals the key. Sessions end with "Close factory" (`DELETE /v1/session`) or when they expire; expired rows are swept in the hub's upkeep loop. Sign-in does not count toward the sign-up limits.
+**Security notes: signing in with Jira.** The factory keeps the Atlassian account id of the person who connected the site (`jira.oauth.account_id`; `GET /v1/factory` only says `jira.oauth.owner`). A sign-in by that account makes a session token (`fcs_...`, 30 days, only its sha256 stored in `sessions`) that can do everything the key can; it never changes or reveals the key. Sessions end with "Logout" (`DELETE /v1/session`) or when they expire; expired rows are swept in the hub's upkeep loop. Sign-in does not count toward the sign-up limits.
 
 API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, `GET /oauth/jira/start` (sign up with Jira), `POST /v1/welcome`, `DELETE /v1/session` (with a session token), a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health` (`{ok, commit, jira_signup, ...}`; `jira_signup` is whether the host has the Jira app's credentials):
 
