@@ -300,6 +300,8 @@ def text_pushed(feedback, rounds, base):
         what = f"The programmer pushed changes answering the review (round {rounds}); it is with the reviewer again."
     elif kind == "conflict":
         what = f"The programmer rebased onto {base}; it is with the reviewer again."
+    elif kind == "tests":
+        what = "The programmer pushed a fix for the failing tests; it is with the reviewer again."
     else:
         what = "The programmer pushed more work; it is with the reviewer again."
     return what
@@ -311,3 +313,7 @@ def text_review(rounds, most, body):
 
 def text_conflict(number, base):
     return f"Merge request {number} conflicts with {base}, which moved in the meantime; it is back with the programmer to rebase."
+
+
+def text_tests(number):
+    return f"The tests fail on merge request !{number}, so it was not merged; it is back with the programmer."

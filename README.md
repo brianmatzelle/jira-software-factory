@@ -2,7 +2,7 @@
 
 Jira tickets in, merged changes out. An approved ticket moves to *In Progress*; a programmer agent in its own VM
 does it on a branch; a reviewer agent in another VM reviews the merge request and either approves or requests
-changes; the programmer answers until the reviewer approves; the factory merges.
+changes; the programmer answers until the reviewer approves; the factory then runs the repository's `./test` (an executable `test` at its root) on the approved commit in the reviewer's VM, and merges only when it passes (a red run goes back to the programmer, and through review again); a repository with no `test` file is merged on the reviewer's verdict alone.
 
 This repository is a working answer to the design prompt, not a diagram of one. It runs on one machine
 (`factory.starting.cc`), and every claim below marked **verified** was exercised there.

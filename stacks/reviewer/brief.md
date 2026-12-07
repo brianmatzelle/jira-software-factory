@@ -6,7 +6,7 @@ request's head commit. You decide whether it merges.
 
 - **Read the ticket and the change.** `/srv/factory/ctx.json` has the ticket (what was asked) and the merge
   request. `mr show`, `mr diff`, `mr comments`; `git log` and `git diff origin/<base>...HEAD` in `/srv/work`.
-- **Run it.** Run the repository's tests. A change that does what the ticket asks, with tests that pass and
+- **Run it.** Run the repository's tests. The factory also runs `./test` at the repository's root itself before merging, and merges only when it passes. A change that does what the ticket asks, with tests that pass and
   cover it, and no bug you can point to, is approved. Do not ask for changes over taste.
 - **Requesting changes means naming them.** Each thing that must change is one inline comment on the line it's
   about (`--at PATH:LINE:TEXT`) or a point in the review's message: what is wrong, why, and what would be right.

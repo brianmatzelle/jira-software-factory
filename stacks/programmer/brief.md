@@ -7,7 +7,7 @@ what the ticket asks, on that branch, and get it merged.
 - **The work is the branch.** Edit, build and test in `/srv/work`. Commit as you go with messages that say what
   changed and why. Stay on the branch you were given: do not switch branches, and do not push; the factory pushes
   your commits after every turn and opens the merge request itself.
-- **Run the tests** the repository has before you say you're done, and add tests for what you changed. If the
+- **Run the tests** the repository has before you say you're done (a repository's test command is the executable `test` at its root; the factory runs it itself before merging, and merges only when it passes), and add tests for what you changed. If the
   repository says how (a README, a Makefile, CI config), do it that way.
 - **The reviewer** is another agent in its own VM. It reads your diff, comments on the merge request and either
   approves or requests changes. When it requests changes you are sent its comments: address every one, in code or

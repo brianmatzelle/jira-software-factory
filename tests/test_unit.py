@@ -1230,5 +1230,73 @@ class TellingJira(unittest.TestCase):
         self.assertEqual(ev, [])
 
 
+class MergeGate(unittest.TestCase):
+    def engine(self):
+        import types
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            m = types.ModuleType("psycopg")
+            m.__path__ = []
+            sys.modules["psycopg"] = m
+            for sub, attrs in (("rows", ["dict_row"]), ("types", []), ("types.json", ["Jsonb"])):
+                sm = types.ModuleType("psycopg." + sub)
+                for a in attrs:
+                    setattr(sm, a, object)
+                sys.modules["psycopg." + sub] = sm
+        from factory import engine
+        return engine
+
+    def test_script(self):
+        sc = self.engine().gate_script("abc123def456")
+        self.assertIn("abc123def456", sc)
+        self.assertIn("checkout -q --detach", sc)
+        self.assertIn("exit 111", sc)
+        self.assertIn("/tmp/gate", sc)
+
+    def test_script_runs(self):
+        eng = self.engine()
+        d = tempfile.mkdtemp()
+        try:
+            def git(*a, cwd=d):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            open(os.path.join(d, "x"), "w").write("1")
+            git("add", "x"); git("commit", "-q", "-m", "a")
+            head = git("rev-parse", "HEAD")
+            sc = eng.gate_script(head).replace("/srv/work", d).replace("/tmp/gate", d + "-gate")
+            r = subprocess.run(["bash", "-c", sc], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 111)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(d + "-gate", ignore_errors=True)
+
+    def test_outcome(self):
+        go = self.engine().gate_outcome
+        self.assertEqual(go(111, "")[0], "none")
+        self.assertEqual(go(0, "ok")[0], "green")
+        self.assertEqual(go(1, "boom"), ("red", "boom"))
+        out = "a" * 5000 + "END"
+        self.assertEqual(go(1, out)[1], out[-3000:])
+        self.assertEqual(len(go(1, out)[1]), 3000)
+
+    def test_texts(self):
+        self.assertIn("!7", jira.text_tests(7))
+        self.assertIn("failing tests", jira.text_pushed({"kind": "tests"}, 1, "main"))
+
+    def test_prompt(self):
+        run = {"feedback": {"kind": "tests", "output": "FAIL: test_x"}, "pr_number": 4, "base": "main", "rounds": 1}
+        t = self.engine().coding_prompt(run, "THE TICKET")
+        self.assertIn("FAIL: test_x", t)
+        self.assertIn("THE TICKET", t)
+        self.assertIn("!4", t)
+        self.assertIsNone(self.engine().coding_prompt({**run, "feedback": None}, "t"))
+
+    def test_repo_test_file(self):
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "test")
+        self.assertTrue(os.path.isfile(p) and os.access(p, os.X_OK))
+
+
 if __name__ == "__main__":
     unittest.main()

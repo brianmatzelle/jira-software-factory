@@ -42,6 +42,49 @@ class Fatal(Exception):
     """This run cannot go on; trying the step again would not help."""
 
 
+def gate_script(head):
+    """The script the merge gate runs in the reviewer's VM: a fresh copy of the repository at `head`, then its ./test.
+    Exits 111 when there is no executable test file; a 111 from the tests themselves is mapped to 1."""
+    return f"""rm -rf /tmp/gate
+git clone -q /srv/work /tmp/gate || exit 1
+git -C /tmp/gate checkout -q --detach {q(head)} || exit 1
+[ -f /tmp/gate/test ] && [ -x /tmp/gate/test ] || exit 111
+cd /tmp/gate
+./test 2>&1
+rc=$?
+[ "$rc" = 111 ] && rc=1
+exit $rc
+"""
+
+
+def gate_outcome(rc, out):
+    """("none" | "green" | "red", the last 3000 characters of the output)"""
+    tail = (out or "")[-3000:]
+    if rc == 111:
+        return "none", tail
+    return ("green" if rc == 0 else "red"), tail
+
+
+def coding_prompt(run, ticket):
+    """What the programmer is told, from the run's feedback; None when there is none."""
+    fb = run["feedback"]
+    if fb and fb.get("kind") == "conflict":
+        return (f"Merge request !{run['pr_number']} can't be merged: it conflicts with {run['base']}, which moved while you worked. "
+                f"Run `git fetch origin` and `git rebase origin/{run['base']}`, resolve the conflicts keeping both sides' intent, "
+                f"run the tests, and say what you resolved. The ticket, for reference:\n\n{ticket}")
+    if fb and fb.get("kind") == "tests":
+        return (f"The reviewer approved merge request !{run['pr_number']}, but the factory ran the repository's tests (`./test` at its root) "
+                f"on your last commit and they fail, so it was not merged. The end of the output:\n\n{fb.get('output') or ''}\n\n"
+                f"Fix it, run `./test` yourself until it passes, commit, and end with your summary. The ticket, for reference:\n\n{ticket}")
+    if fb:
+        inline = "\n".join(f"- {c['path']}:{c.get('line') or '?'}: {c['body']}" for c in fb.get("comments") or [])
+        return (f"The reviewer requested changes on merge request !{run['pr_number']} (round {run['rounds']}).\n\n"
+                f"Their review:\n{fb.get('body') or '(no message)'}\n\n" + (f"Inline comments:\n{inline}\n\n" if inline else "")
+                + "Address every point, in code or with a reason. Commit, run the tests, and answer on the merge request with "
+                  "`mr comment -m ...` saying what you did about each. Then end with your summary.")
+    return None
+
+
 class Cancelled(Exception):
     pass
 
@@ -508,16 +551,10 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         ticket = (f"Jira ticket {run['issue_key']}: {run['summary']}\n\n{run['description'] or '(no description)'}\n\n"
                   f"Repository: {run['forge_path']}, in /srv/work, on the branch {run['branch']} (base: {run['base']}).")
         fb = run["feedback"]
-        if fb and fb.get("kind") == "conflict":
-            text = (f"Merge request !{run['pr_number']} can't be merged: it conflicts with {run['base']}, which moved while you worked. "
-                    f"Run `git fetch origin` and `git rebase origin/{run['base']}`, resolve the conflicts keeping both sides' intent, "
-                    f"run the tests, and say what you resolved. The ticket, for reference:\n\n{ticket}")
-        elif fb:
-            inline = "\n".join(f"- {c['path']}:{c.get('line') or '?'}: {c['body']}" for c in fb.get("comments") or [])
-            text = (f"The reviewer requested changes on merge request !{run['pr_number']} (round {run['rounds']}).\n\n"
-                    f"Their review:\n{fb.get('body') or '(no message)'}\n\n" + (f"Inline comments:\n{inline}\n\n" if inline else "")
-                    + "Address every point, in code or with a reason. Commit, run the tests, and answer on the merge request with "
-                      "`mr comment -m ...` saying what you did about each. Then end with your summary.")
+        fb = run["feedback"]
+        text = coding_prompt(run, ticket)
+        if text:
+            pass
         elif self.turns_so_far(rid, "programmer"):
             text = ("The factory was interrupted while you were working on this ticket; you may have been mid-change. Look at "
                     "`git status` and `git log` to see where you are, then carry on and finish. If the last commit is "
@@ -602,6 +639,25 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
                 self.db.emit(rid, "status", {"text": f"!{n} conflicts with {run['base']}; back to the programmer to rebase"})
                 self.say_jira(run, f"conflict:{rounds}", jira.text_conflict(n, run["base"]))
                 return "coding", {"rounds": rounds, "feedback": {"kind": "conflict"}}
+            head = pr["head"]["sha"]
+            vbox = run["reviewer_box"] or self.box_name(run, "reviewer")
+            vb = self.sosa.box(vbox)
+            if vb is None or not vb.get("running"):
+                self.ensure_box(run, vbox, "reviewer")
+                self.prepare(run, vbox, "reviewer")
+            r = self.sosa.exec(vbox, ["bash", "-c", gate_script(head)], cwd="/srv/work", timeout=900, user="sosa")
+            outcome, tail = gate_outcome(r.get("rc"), (r.get("stdout") or "") + (r.get("stderr") or ""))
+            if outcome == "none":
+                self.db.emit(rid, "status", {"text": "the repository has no test file at its root; merging on the reviewer's verdict alone"})
+            elif outcome == "green":
+                self.db.emit(rid, "status", {"text": f"its tests pass on {head[:12]}"})
+            else:
+                rounds = run["rounds"] + 1
+                if rounds > int(self.cfg["limits"]["review_rounds"]) + 2:
+                    raise Fatal(f"the tests still fail on merge request !{n} after {rounds - 1} round(s); it is left open for a person")
+                self.db.emit(rid, "status", {"text": f"the tests fail on {head[:12]}; back to the programmer"})
+                self.say_jira(run, f"tests:{head[:12]}", jira.text_tests(n))
+                return "coding", {"rounds": rounds, "feedback": {"kind": "tests", "output": tail}}
             try:
                 self.forge.merge(path, n, f"{run['issue_key']}: {run['summary']} (!{n})"[:250])
             except forgemod.ForgeError as e:
