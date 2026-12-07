@@ -39,7 +39,7 @@ def handle(db, fac, headers, raw, app=None):
     with db.tx():
         row = db.one("INSERT INTO deliveries (factory_id, source, dedupe_key, event, outcome, body) VALUES (%s, 'jira', %s, %s, 'received', %s) "
                      "ON CONFLICT (factory_id, source, dedupe_key) DO NOTHING RETURNING id",
-                     fac["id"], key, (payload.get("webhookEvent") if isinstance(payload, dict) else None), J(payload))
+                     fac["id"], key, (payload.get("webhookEvent") if isinstance(payload, dict) else None), J(jira.slim(payload)))
         if row is None:
             first = db.one("SELECT outcome, detail FROM deliveries WHERE factory_id = %s AND source = 'jira' AND dedupe_key = %s", fac["id"], key)
             return 200, {"ok": True, "duplicate": True, **(first or {})}

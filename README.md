@@ -112,7 +112,7 @@ Tables ([`factory/db.py`](factory/db.py)):
 | `factories` | tenant, token hash, webhook secret, forge org and bots, policy | |
 | `policy_versions` | every policy a factory has had, and who wrote it | `(factory_id, version)` |
 | `repos` | a factory's repositories on the git VM | `(factory_id, name)` |
-| `deliveries` | every webhook that passed its signature, and what it did | `UNIQUE (factory_id, source, dedupe_key)` |
+| `deliveries` | every webhook that passed its signature, and what it did; the payload is kept reduced to the fields the hub uses, with nothing about people | `UNIQUE (factory_id, source, dedupe_key)` |
 | `issues` | the ticket as last seen | `UNIQUE (factory_id, key)`; `seen_at` guards against stale events |
 | `runs` | state, repo, branch, VMs, merge request, rounds, cancel flag, lease, cost | `UNIQUE (issue_id) WHERE state NOT IN (terminal)` |
 | `run_events` | the Run's trace, append-only | `PRIMARY KEY (run_id, seq)`, seq gapless per run |

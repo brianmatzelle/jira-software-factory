@@ -148,8 +148,27 @@ class Hub:
         self.engine.start()
         self.apps.start()
         self.chat.start()
+        threading.Thread(target=self.slim_deliveries, daemon=True, name="slim-deliveries").start()
         if self.oauth_app is not None:
             threading.Thread(target=self.webhooks_forever, daemon=True, name="jira-webhooks").start()
+
+    def slim_deliveries(self, batch=200):
+        """Once, in the background: deliveries stored before the hub kept only what it uses are reduced the same way.
+        One batch per transaction; a failure ends the pass and the next start carries on."""
+        done = 0
+        try:
+            while True:
+                with self.db.tx():
+                    rows = self.db.q("SELECT id, body FROM deliveries WHERE NOT (body ? '_slim') ORDER BY id LIMIT %s", batch)
+                    for r in rows:
+                        self.db.q("UPDATE deliveries SET body = %s WHERE id = %s", J(jiramod.slim(r["body"])), r["id"])
+                if not rows:
+                    break
+                done += len(rows)
+        except Exception as e:  # noqa: BLE001
+            log(f"slim-deliveries: {type(e).__name__}: {e}; stopped after {done} rows, the next start carries on")
+            return
+        log(f"slim-deliveries: reduced {done} rows")
 
     def webhook_url(self, fid):
         return f"{self.public}/hooks/jira/{fid}"

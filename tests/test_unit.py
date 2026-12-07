@@ -918,5 +918,62 @@ class Admit(unittest.TestCase):
         self.assertEqual(self.admit(None, {"authorization": "Basic x"})[0], "refuse")
 
 
+class Slim(unittest.TestCase):
+    PEOPLE = ["Zed Zebra", "acct-9f8e7d", "zed@example.invalid", "Yan Yak", "acct-1a2b3c", "Xia Xerus"]
+
+    def payload(self, desc="text"):
+        who = lambda n, a, e: {"displayName": n, "accountId": a, "emailAddress": e}  # noqa: E731
+        return {
+            "timestamp": 1796602741000, "webhookEvent": "jira:issue_updated", "issue_event_type_name": "issue_generic",
+            "user": who("Zed Zebra", "acct-9f8e7d", "zed@example.invalid"),
+            "comment": {"author": who("Yan Yak", "acct-1a2b3c", "y@example.invalid"), "body": "Zed Zebra said"},
+            "issue": {"id": "10066", "key": "KAN-20", "self": "https://x.atlassian.net/rest/api/2/issue/10066",
+                      "fields": {"summary": "S", "description": desc, "labels": ["a"], "components": [{"name": "c", "id": "1"}],
+                                 "project": {"key": "KAN", "name": "Kan", "id": "7"}, "issuetype": {"name": "Task", "id": "3"},
+                                 "status": {"name": "To Do", "id": "1"},
+                                 "reporter": who("Zed Zebra", "acct-9f8e7d", "zed@example.invalid"),
+                                 "assignee": who("Yan Yak", "acct-1a2b3c", "y@example.invalid"),
+                                 "creator": who("Zed Zebra", "acct-9f8e7d", "zed@example.invalid"),
+                                 "customfield_10001": "Xia Xerus"}},
+            "changelog": {"id": "5", "items": [
+                {"field": "status", "fieldId": "status", "fieldtype": "jira", "from": "1", "to": "3",
+                 "fromString": "To Do", "toString": "In Progress"},
+                {"field": "assignee", "fieldId": "assignee", "from": "acct-1a2b3c", "to": "acct-9f8e7d",
+                 "fromString": "Yan Yak", "toString": "Zed Zebra"}]},
+        }
+
+    def test_drops_people(self):
+        s = jira.slim(self.payload())
+        self.assertIs(s["_slim"], True)
+        for k in ("user", "comment"):
+            self.assertNotIn(k, s)
+        for k in ("reporter", "assignee", "creator", "customfield_10001"):
+            self.assertNotIn(k, s["issue"]["fields"])
+        self.assertEqual(s["changelog"]["items"], [{"field": "status", "fieldId": "status", "fromString": "To Do", "toString": "In Progress"}])
+        dumped = json.dumps(s)
+        for name in self.PEOPLE:
+            self.assertNotIn(name, dumped)
+
+    def test_parse_is_kept(self):
+        adf = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "hello"}]}]}
+        move = self.payload()
+        created = self.payload()
+        created["webhookEvent"] = "jira:issue_created"
+        created["changelog"]["items"][0].pop("fieldId")
+        created["changelog"]["items"][0]["field"] = "Status"
+        nolog = self.payload()
+        del nolog["changelog"]
+        for p in (move, created, nolog, self.payload(adf)):
+            self.assertEqual(jira.parse(jira.slim(p)), jira.parse(p))
+
+    def test_never_raises(self):
+        for v in (None, [], "x", {}, 5, {"issue": "x"}, {"issue": {"fields": []}}, {"changelog": {"items": [1, None]}}):
+            self.assertIs(jira.slim(v)["_slim"], True)
+
+    def test_idempotent(self):
+        s = jira.slim(self.payload())
+        self.assertEqual(jira.slim(s), s)
+
+
 if __name__ == "__main__":
     unittest.main()
