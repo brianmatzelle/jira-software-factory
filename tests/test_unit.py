@@ -1030,5 +1030,79 @@ class WelcomeTests(unittest.TestCase):
         self.assertEqual(f(None), "a factory")
 
 
+class Refusal(unittest.TestCase):
+    URL = "https://x.atlassian.net"
+
+    def test_taken_site_is_409_whatever_the_times(self):
+        r = welcome.refusal(self.URL, [], [], 1000)
+        self.assertEqual(r[0], 409)
+        self.assertIn(self.URL, r[1])
+        self.assertEqual(welcome.refusal(self.URL, [999] * 5, [999] * 30, 1000), r)
+
+    def test_free_site_under_limits(self):
+        self.assertIsNone(welcome.refusal(None, [900, 950], [900] * 19, 1000))
+
+    def test_three_from_this_address_in_an_hour(self):
+        self.assertEqual(welcome.refusal(None, [900, 950, 990], [], 1000)[0], 429)
+
+    def test_twenty_on_the_host_in_a_day(self):
+        self.assertEqual(welcome.refusal(None, [], [900] * 20, 1000)[0], 429)
+
+    def test_old_times_do_not_count(self):
+        now = 1_000_000
+        self.assertIsNone(welcome.refusal(None, [now - 3600] * 3, [now - 86400] * 20, now))
+
+
+def _import_hub():
+    """factory.hub needs psycopg; where it is not installed, a stand-in module lets the import through."""
+    import importlib
+    import types
+    try:
+        import psycopg  # noqa: F401
+    except ImportError:
+        class Stub(types.ModuleType):
+            __path__ = []
+            __getattr__ = lambda self, k: None if k.startswith("__") else object  # noqa: E731
+        for n in ("psycopg", "psycopg.rows", "psycopg.types", "psycopg.types.json", "psycopg.errors"):
+            sys.modules[n] = Stub(n)
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    try:
+        return importlib.import_module("factory.hub")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class SignupGate(unittest.TestCase):
+    def test_gate_returns_the_refusal_and_writes_nothing(self):
+        import threading
+        hubmod = _import_hub()
+        if hubmod is None:
+            self.skipTest("factory.hub cannot be imported here")
+
+        class DB:
+            def one(self, *a):
+                return {"x": 1}
+
+        class Hub:
+            db, signup_lock, signups, signups_by = DB(), threading.Lock(), [], {}
+
+        class Fake:
+            hub = Hub()
+            calls = []
+
+            def where(self):
+                return "1.2.3.4"
+
+            def page(self, *a):
+                self.calls.append(a)
+
+        f = Fake()
+        got = hubmod.Handler.signup_gate(f, {"id": "c1", "url": "https://x.atlassian.net"})
+        self.assertTrue(got)
+        self.assertEqual(got[0], 409)
+        self.assertIn("https://x.atlassian.net", got[1])
+        self.assertEqual(f.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

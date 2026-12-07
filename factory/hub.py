@@ -610,9 +610,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not res:
                 return self.page(400, "Jira was not connected: the consent covered no Jira site.")
             if signup:
-                refused = self.signup_gate(res[0])
-                if refused:
-                    return refused
+                no = self.signup_gate(res[0])
+                if no:
+                    return self.page(*no)
                 try:
                     made = hub.new_factory(welcomemod.factory_name(res[0]), self.where())
                 except Refused as e:
@@ -630,9 +630,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                               "refresh_token": tk["refresh_token"], "expires_at": tk["expires_at"], "connected_at": now, "error": None}
                 db.q("UPDATE factories SET jira = %s WHERE id = %s", J(j), fid)
         except jiraoauth.OAuthError as e:
-            return self.page(400, f"Jira was not connected: {e.text[:200]}")
+            return self.not_stored(made, f"Jira was not connected: {e.text[:200]}")
         except (KeyError, TypeError, IndexError):
-            return self.page(400, "Jira was not connected: Atlassian's answer was not what we expected.")
+            return self.not_stored(made, "Jira was not connected: Atlassian's answer was not what we expected.")
         try:
             jiraconn.upkeep(db, app, fid, hub.webhook_url(fid))
         except Exception as e:  # noqa: BLE001
@@ -642,20 +642,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect(hub.public + "/#welcome=" + code)
         return self.redirect(hub.public + "/")
 
+    def not_stored(self, made, text):
+        """The connection was not stored. If a factory was already made, the person still gets its key."""
+        if made is None:
+            return self.page(400, text)
+        log(f"factory {made['id']}: made, but the Jira connection was not stored")
+        code = self.hub.welcome.put({"token": made["token"], "name": made["name"]}, time.time())
+        return self.redirect(self.hub.public + "/#welcome=" + code)
+
     def signup_gate(self, resource):
-        """None if a factory may be made for this Jira site now, else the page that says why not."""
+        """None if a factory may be made for this Jira site now, else (status, text). Writes nothing."""
         hub = self.hub
         taken = hub.db.one("SELECT 1 AS x FROM factories WHERE jira #>> '{oauth,cloud_id}' = %s LIMIT 1", str(resource["id"]))
-        if taken:
-            return self.page(409, f"A factory is already connected to {resource.get('url')}. Open it with its key, or ask whoever connected it for the key.")
         now = time.time()
         with hub.signup_lock:
-            ok1, kept = welcomemod.allow(hub.signups_by.get(self.where(), []), now, 3, 3600)
-            hub.signups_by[self.where()] = kept
-            ok2, hub.signups = welcomemod.allow(hub.signups, now, 20, 86400)
-        if not (ok1 and ok2):
-            return self.page(429, "Too many factories were made just now. Try again in an hour.")
-        return None
+            mine, hub.signups = hub.signups_by.get(self.where(), []), hub.signups
+            hub.signups_by[self.where()] = welcomemod.allow(mine, now, 3, 3600)[1]
+            hub.signups = welcomemod.allow(hub.signups, now, 20, 86400)[1]
+            return welcomemod.refusal((resource.get("url") or "this Jira site") if taken else None, mine, hub.signups, now)
 
     def route(self, method):
         url = urllib.parse.urlparse(self.path)

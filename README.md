@@ -316,7 +316,7 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **Jira is connected with one approval on Atlassian's page** (the "Connect Jira" button), when the hub has been
   given the OAuth app. The connection is one person's grant: the factory acts in Jira as that person, sees the
   projects they see, and loses the connection if they remove the app's access. The hub registers the webhook itself
-  for the projects that person can see and renews it (Atlassian expires it after 30 days). Pasting a webhook URL and
+  for the projects that person can see and renews it (Atlassian expires it after 30 days). Atlassian allows one webhook URL per person for an app's REST registrations ("Only a single URL per user is allowed to be registered via REST API"), so one person's grant can send webhooks to one factory only. Pasting a webhook URL and
   secret into Jira, with an API token, still works and is the way to have a service account act for the factory; a
   factory connected through OAuth ignores a pasted webhook's deliveries so no event is applied twice. Writing back to tickets (a comment, a transition) is on when a factory
   gives an API token in the page (checked against Jira when saved), and is otherwise skipped. The token is a

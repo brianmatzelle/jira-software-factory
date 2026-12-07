@@ -31,6 +31,15 @@ def allow(times, now, most, window):
     return len(kept) < most, kept
 
 
+def refusal(taken_site, mine, all_times, now):
+    """None when a factory may be made, else (status, text). The 409 is checked first."""
+    if taken_site is not None:
+        return 409, f"A factory is already connected to {taken_site}. Open it with its key, or ask whoever connected it for the key."
+    if not (allow(mine, now, 3, 3600)[0] and allow(all_times, now, 20, 86400)[0]):
+        return 429, "Too many factories were made just now. Try again in an hour."
+    return None
+
+
 def factory_name(resource):
     try:
         name = resource.get("name")
