@@ -14,8 +14,11 @@ back:
     3. test the commit in a worktree of its own, with the hub's Python: the unit tests, and an import of the hub;
     4. wait (up to five minutes) for runs under way to finish, so a restart interrupts as little as it can;
     5. fast-forward the checkout; `factory up` when stacks/ or factory.yaml changed; restart the hub;
-    6. GET /health must say ok. If it does not, the checkout goes back to the commit before, the hub is
-       restarted on it, and the row is `failed` with the reason;
+    6. GET /health must say ok three times in a row, and then a smoke check must pass: /health names the commit
+       the hub was started on (the new one, not the old code still running), / is a non-empty HTML page, every
+       script and stylesheet that page refers to loads, /privacy answers, and GET /v1/apps answers JSON without
+       a 5xx. If any of it fails (the check is repeated once after 2 s), the checkout goes back to the commit
+       before, the hub is restarted on it, and the row is `failed` with the reason;
     7. push the commit to the checkout's mirror remote (factory.yaml, self.mirror), and exit so systemd starts
        this process again on the new code.
 
@@ -30,8 +33,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 
 from . import config, jira, jiraconn, pending as pendingmod
 
@@ -100,6 +105,65 @@ def last_words(text, unit):
                 or "Scheduled restart job" in line:
             continue
         return line[:200]
+    return None
+
+
+class _Refs(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.found = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        v = a.get("src") if tag == "script" else a.get("href") if tag == "link" else None
+        if v and v.strip():
+            v = v.strip()
+            if not v.lower().startswith(("http:", "https:", "//", "data:", "#")) and v not in self.found:
+                self.found.append(v)
+
+
+def local_refs(html):
+    """The local script src and link href values of a page, in order, once each."""
+    p = _Refs()
+    p.feed(html or "")
+    p.close()
+    return p.found
+
+
+def smoke(fetch, sha):
+    """What a hub that is healthy must also do. fetch(path) -> (status, content_type, body). None, or the first thing wrong."""
+    pre = f"the hub is up on {sha[:10]} but "
+    status, _, body = fetch("/health")
+    try:
+        commit = json.loads(body).get("commit") if status == 200 else None
+    except (ValueError, AttributeError):
+        commit = None
+    if commit and commit != sha[:10]:
+        return f"the hub answers as {commit}, not {sha[:10]}: it did not restart on the new code"
+    status, ctype, body = fetch("/")
+    if status != 200:
+        return f"{pre}GET / answered {status}"
+    if "text/html" not in (ctype or "").lower():
+        return f"{pre}GET / answered {ctype or 'no content type'}, not text/html"
+    if not body:
+        return f"{pre}GET / answered an empty page"
+    for ref in local_refs(body.decode("utf-8", "replace")):
+        path = ref if ref.startswith("/") else "/" + ref.split("?")[0].split("#")[0]
+        status, _, data = fetch(path)
+        if status != 200:
+            return f"{pre}GET {path} answered {status}"
+        if not data:
+            return f"{pre}GET {path} answered an empty body"
+    status, _, _ = fetch("/privacy")
+    if status != 200:
+        return f"{pre}GET /privacy answered {status}"
+    status, _, body = fetch("/v1/apps")
+    if status == 0 or status >= 500:
+        return f"{pre}GET /v1/apps answered {status}"
+    try:
+        json.loads(body)
+    except ValueError:
+        return f"{pre}GET /v1/apps answered {status} with a body that is not JSON"
     return None
 
 
@@ -279,7 +343,7 @@ class Self:
             return None
 
     def healthy(self, sha, within=90, words=True):
-        """Three ok answers in a row from the hub's own /health (it checks the database, sosad and the git VM).
+        """Three ok answers in a row from the hub's own /health (it checks the database, sosad and the git VM), then the smoke check.
         -> None when healthy, else why not. A hub systemd has restarted CRASH_LIMIT times is given up on early."""
         url, good, start = f"http://{self.cfg['hub']['listen']}/health", 0, time.time()
         baseline = self.restarts()
@@ -290,7 +354,7 @@ class Self:
             except (OSError, ValueError):
                 good = 0
             if good >= 3:
-                return None
+                return self.smoked(sha)
             now = self.restarts()
             if crash_looping(baseline, now):
                 why = f"the hub kept crashing on {sha[:10]} ({now - baseline} restarts in {int(time.time() - start)} s)"
@@ -301,6 +365,27 @@ class Self:
             time.sleep(2)
         said = self.hub_said() if words else None
         return f"{why}: {said}" if said else why
+
+    def fetch(self, path):
+        """GET a path of the hub -> (status, content_type, body). (0, "", b"") when the connection fails."""
+        try:
+            with urllib.request.urlopen(f"http://{self.cfg['hub']['listen']}{path}", timeout=10) as r:
+                return r.status, r.headers.get("Content-Type", ""), r.read()
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, e.headers.get("Content-Type", ""), e.read()
+            except OSError:
+                return e.code, "", b""
+        except (OSError, ValueError):
+            return 0, "", b""
+
+    def smoked(self, sha):
+        """The smoke check; a miss is looked at once more after 2 s. -> None or the reason."""
+        why = smoke(self.fetch, sha)
+        if why:
+            time.sleep(2)
+            why = smoke(self.fetch, sha)
+        return why
 
     def push_mirror(self, sha, base):
         if not self.mirror or self.mirror not in git("remote", check=False).split():

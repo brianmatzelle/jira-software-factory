@@ -1298,6 +1298,63 @@ class MergeGate(unittest.TestCase):
         self.assertTrue(os.path.isfile(p) and os.access(p, os.X_OK))
 
 
+@unittest.skipIf(apps is None, "PyYAML isn't installed here")
+class SmokeCheck(unittest.TestCase):
+    SHA = "a" * 40
+    PAGE = b'<link rel="stylesheet" href="/style.css"><script src="/app.js"></script>'
+
+    def fake(self, **over):
+        routes = {"/health": (200, "application/json", json.dumps({"ok": True, "commit": "a" * 10}).encode()),
+                  "/": (200, "text/html", self.PAGE), "/style.css": (200, "text/css", b"x"),
+                  "/app.js": (200, "text/javascript", b"x"), "/privacy": (200, "text/html", b"p"),
+                  "/v1/apps": (401, "application/json", b'{"error":"token"}')}
+        routes.update(over)
+        return lambda path: routes.get(path, (404, "", b""))
+
+    def check(self, **over):
+        from factory import selfdeploy
+        return selfdeploy.smoke(self.fake(**over), self.SHA)
+
+    def test_local_refs_of_the_real_page(self):
+        from factory import selfdeploy
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "index.html")) as f:
+            refs = selfdeploy.local_refs(f.read())
+        self.assertIn("/style.css", refs)
+        self.assertIn("/app.js", refs)
+
+    def test_local_refs_leaves_out_the_rest_and_duplicates(self):
+        from factory import selfdeploy
+        html = ('<script src="https://x/a.js"></script><script src="//h/b.js"></script><link href="data:x">'
+                '<link href="#f"><script src="/a.js"></script><script src="/a.js"></script><link href="/c.css"><a href="/no">')
+        self.assertEqual(selfdeploy.local_refs(html), ["/a.js", "/c.css"])
+
+    def test_all_good(self):
+        self.assertIsNone(self.check())
+
+    def test_wrong_commit(self):
+        why = self.check(**{"/health": (200, "application/json", b'{"ok":true,"commit":"bbbbbbbbbb"}')})
+        self.assertIn("bbbbbbbbbb, not aaaaaaaaaa", why)
+
+    def test_null_commit_passes(self):
+        self.assertIsNone(self.check(**{"/health": (200, "application/json", b'{"ok":true,"commit":null}')}))
+
+    def test_page_not_200(self):
+        self.assertIn("GET / answered 500", self.check(**{"/": (500, "text/html", b"x")}))
+
+    def test_asset_404_and_empty(self):
+        self.assertIn("GET /app.js answered 404", self.check(**{"/app.js": (404, "", b"")}))
+        self.assertIn("/style.css", self.check(**{"/style.css": (200, "text/css", b"")}))
+
+    def test_privacy_404(self):
+        self.assertIn("GET /privacy answered 404", self.check(**{"/privacy": (404, "", b"")}))
+
+    def test_api(self):
+        self.assertIn("GET /v1/apps answered 500", self.check(**{"/v1/apps": (500, "application/json", b"{}")}))
+        self.assertIn("not JSON", self.check(**{"/v1/apps": (200, "text/html", b"<html>")}))
+        self.assertIsNone(self.check(**{"/v1/apps": (200, "application/json", b"[]")}))
+        self.assertIn("answered 0", self.check(**{"/v1/apps": (0, "", b"")}))
+
+
 if __name__ == "__main__":
     unittest.main()
 
