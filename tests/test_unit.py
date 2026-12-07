@@ -1300,3 +1300,81 @@ class MergeGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedSay(unittest.TestCase):
+    """jira.say: the once-only, never-raising comment the engine and the deployer share."""
+
+    class DB:
+        def __init__(self, away=False):
+            self.events, self.away = [], away
+
+        def one(self, sql, rid, step):
+            if self.away:
+                raise RuntimeError("db away")
+            return {"x": 1} if any(e[0] == rid and e[2]["step"] == step for e in self.events) else None
+
+        def emit(self, rid, kind, data):
+            self.events.append((rid, kind, data))
+
+    class Client:
+        def __init__(self, ok=True, boom=None):
+            self.ok, self.boom, self.sent = ok, boom, []
+
+        def comment(self, key, text):
+            if self.boom:
+                raise self.boom
+            self.sent.append((key, text))
+
+    def test_posts_once(self):
+        db, c = self.DB(), self.Client()
+        jira.say(db, lambda: c, 4, "KAN-2", "deployed:abc", "hi")
+        jira.say(db, lambda: c, 4, "KAN-2", "deployed:abc", "hi")
+        self.assertEqual(c.sent, [("KAN-2", "hi")])
+        self.assertEqual(db.events, [(4, "jira", {"step": "deployed:abc", "text": "hi", "told": True})])
+
+    def test_client_not_ok(self):
+        db, c = self.DB(), self.Client(ok=False)
+        jira.say(db, lambda: c, 4, "KAN-2", "s", "hi")
+        self.assertEqual(c.sent, [])
+        self.assertEqual(db.events, [(4, "jira", {"step": "s", "told": False})])
+
+    def test_client_raises(self):
+        db = self.DB()
+        jira.say(db, lambda: self.Client(boom=RuntimeError("nope")), 4, "KAN-2", "s", "hi")
+        self.assertEqual(db.events, [(4, "jira", {"step": "s", "told": False, "error": "nope"})])
+
+    def test_client_construction_raises(self):
+        db = self.DB()
+
+        def boom():
+            raise ValueError("no conf")
+        jira.say(db, boom, 4, "KAN-2", "s", "hi")
+        self.assertEqual(db.events[0][2], {"step": "s", "told": False, "error": "no conf"})
+
+    def test_database_away_does_not_raise(self):
+        logged = []
+        jira.say(self.DB(away=True), lambda: self.Client(), 4, "KAN-2", "s", "hi", log=logged.append)
+        self.assertEqual(len(logged), 1)
+
+    def test_deploy_texts(self):
+        sha = "0123456789abcdef"
+        self.assertEqual(jira.text_deployed("https://h.x", sha), "This is live: https://h.x now runs 0123456789.")
+        self.assertEqual(jira.text_deploy_failed("https://h.x", sha, "tests failed", "https://hub.x"),
+                         "The deploy of 0123456789 to https://h.x failed, and the version before it is still running: tests failed\n"
+                         "It is tried again on the next merge, or with \"Deploy again\" on the factory's page (https://hub.x).")
+
+
+class ParseGitLog(unittest.TestCase):
+    def test_commits_oldest_first_with_multiline_messages(self):
+        from factory import selfdeploy
+        out = "a1\x00KAN-1: one\x00\x00\nb2\x00KAN-2: two\n\nbody line\nmore\n\x00\x00\nc3\x00plain\x00\x00\n"
+        self.assertEqual(selfdeploy.parse_log(out), [
+            {"sha": "a1", "message": "KAN-1: one"},
+            {"sha": "b2", "message": "KAN-2: two\n\nbody line\nmore"},
+            {"sha": "c3", "message": "plain"}])
+
+    def test_empty_range(self):
+        from factory import selfdeploy
+        self.assertEqual(selfdeploy.parse_log(""), [])
+        self.assertEqual(selfdeploy.parse_log("\n"), [])

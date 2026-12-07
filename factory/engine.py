@@ -309,22 +309,7 @@ class Engine:
 
     def say_jira(self, run, step, text):
         """A comment on the run's ticket, at most once per (run, step); the event is the mark. Never raises."""
-        try:
-            rid = run["id"]
-            if self.db.one("SELECT 1 AS x FROM run_events WHERE run_id = %s AND kind = 'jira' AND data->>'step' = %s", rid, step):
-                return
-            try:
-                c = self.jira_client(run)
-                if c.ok:
-                    c.comment(run["issue_key"], text)
-                    data = {"step": step, "text": text, "told": True}
-                else:
-                    data = {"step": step, "told": False}
-            except Exception as e:  # noqa: BLE001  the run doesn't depend on Jira; tried once
-                data = {"step": step, "told": False, "error": str(e)[:200]}
-            self.db.emit(rid, "jira", data)
-        except Exception as e:  # noqa: BLE001
-            log(f"run {run.get('id') if isinstance(run, dict) else '?'}: say_jira {step}: {type(e).__name__}: {e}")
+        jira.say(self.db, lambda: self.jira_client(run), run["id"], run["issue_key"], step, text, log=log)
 
     def trace_url(self, run):
         return jira.run_url(self.cfg["hub"]["public_url"], run["id"])
@@ -686,7 +671,7 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
             except forgemod.ForgeError as e:
                 return self.db.emit(rid, "status", {"text": f"the deploy to {url} wasn't started ({str(e)[:200]})"})
             return self.db.emit(rid, "status", {"text": f"{sha[:10]} is to be deployed to {url}: its tests on the host, then the hub restarts on it. "
-                                                        "How that went is on the factory's page"})
+                                                        "How that went is on the factory's page, and the ticket is told."})
         try:
             sha = self.apps.want_head(fid, repo)
         except forgemod.ForgeError as e:

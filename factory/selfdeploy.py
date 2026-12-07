@@ -33,7 +33,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import config
+from . import config, jira, jiraconn, pending as pendingmod
 
 HUB_UNIT = os.environ.get("FACTORY_HUB_UNIT", "factory-hub.service")
 QUIET_S = 300
@@ -76,6 +76,17 @@ def ancestor(a, b):
     return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=config.REPO, capture_output=True).returncode == 0
 
 
+def parse_log(out):
+    """`git log --reverse --format=%H%x00%B%x00%x00` -> [{"sha", "message"}], oldest first."""
+    commits = []
+    for part in (out or "").split("\x00\x00"):
+        sha, sep, msg = part.strip("\n").partition("\x00")
+        sha = sha.strip()
+        if sha and sep:
+            commits.append({"sha": sha, "message": msg.strip()})
+    return commits
+
+
 def crash_looping(baseline, now, limit=CRASH_LIMIT):
     """systemd restarted the hub `limit` or more times since the baseline. False when either count is unknown."""
     return baseline is not None and now is not None and now - baseline >= limit
@@ -103,6 +114,7 @@ class Self:
         self.admin, token = json.loads(fj)["admin"], json.loads(fj)["token"]
         self.forge = forgemod.Forge(config.forge_url(cfg), token)
         self.env = git_env(self.admin, token)
+        self.oauth_app = jiraconn.read_oauth_app(cfg)
         self.mirror = str((cfg.get("self") or {}).get("mirror") or "")
 
     def remote(self, path):
@@ -131,6 +143,9 @@ class Self:
             self.db.q("UPDATE apps SET error = %s, tries = tries + 1, state = CASE WHEN want_sha = %s THEN 'failed' ELSE state END "
                       "WHERE factory_id = %s AND repo = %s", str(e)[:600], sha, fid, repo)
             self.db.q("SELECT pg_notify('board', %s)", fid)
+            url = f"https://{app['host']}"
+            self.tell(app, f"deploy-failed:{sha[:12]}",
+                      jira.text_deploy_failed(url, sha, str(e)[:600], self.cfg["hub"]["public_url"]))
             return False
         self.db.q("UPDATE apps SET live_sha = %s, deployed_at = now(), error = NULL, tries = 0, "
                   "state = CASE WHEN want_sha = %s THEN 'live' ELSE 'deploying' END WHERE factory_id = %s AND repo = %s", sha, sha, fid, repo)
@@ -138,7 +153,38 @@ class Self:
         log(f"{sha[:10]} is what the hub runs")
         if moved:
             self.push_mirror(sha, app["base"])
+        if moved:
+            self.tell(app, f"deployed:{sha[:12]}", jira.text_deployed(f"https://{app['host']}", sha))
         return moved
+
+    # ------------------------------------------------------------------ telling the tickets
+    def tickets(self, app):
+        """The tickets in this deploy ([{"key", "run", ...}]), from the host's checkout. [] (and a log line) on any failure."""
+        try:
+            out = git("log", "--reverse", "--format=%H%x00%B%x00%x00", f"{app['live_sha']}..{app['want_sha']}")
+            runs = self.db.q(
+                "SELECT DISTINCT ON (i.key) i.key, r.id AS run, r.pr_number, r.pr_url, i.url AS issue_url FROM runs r JOIN issues i ON i.id = r.issue_id "
+                "WHERE r.factory_id = %s AND r.repo = %s AND r.state = 'merged' AND r.pr_number IS NOT NULL ORDER BY i.key, r.id DESC",
+                app["factory_id"], app["repo"])
+            return pendingmod.pending(parse_log(out), runs)["tickets"]
+        except Exception as e:  # noqa: BLE001  the wanted commit may never have been fetched: nobody to tell
+            log(f"no tickets to tell for {str(app.get('want_sha'))[:10]}: {type(e).__name__}: {e}")
+            return []
+
+    def jira_client(self, fid):
+        row = self.db.one("SELECT jira FROM factories WHERE id = %s", fid)
+        conf = (row or {}).get("jira") or {}
+        if conf.get("oauth"):
+            conf = jiraconn.fresh(self.db, self.oauth_app, fid) or {}
+        return jira.Client(conf)
+
+    def tell(self, app, step, text):
+        """Each ticket of the deploy is told once (per step). Never raises."""
+        try:
+            for t in self.tickets(app):
+                jira.say(self.db, lambda: self.jira_client(app["factory_id"]), t["run"], t["key"], step, text, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"telling the tickets: {type(e).__name__}: {e}")
 
     # ------------------------------------------------------------------ one commit
     def deploy(self, app):

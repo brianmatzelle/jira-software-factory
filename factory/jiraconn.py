@@ -9,6 +9,18 @@ except ImportError:  # imported as a top-level module (the tests do)
     import jiraoauth
 
 
+def read_oauth_app(cfg):
+    """The Atlassian app's credentials from the hub's home, or None (OAuth off). The hub and the deployer both use it."""
+    from . import config
+    try:
+        d = json.loads(config.read_secret(cfg, "jira-oauth.json") or "")
+    except ValueError:
+        return None
+    if isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k] for k in ("client_id", "client_secret")):
+        return {"client_id": d["client_id"], "client_secret": d["client_secret"]}
+    return None
+
+
 def due(oauth, now, margin=120):
     """True when the access token has no known expiry or expires within `margin` seconds."""
     exp = (oauth or {}).get("expires_at")

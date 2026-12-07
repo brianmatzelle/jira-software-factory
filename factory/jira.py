@@ -317,3 +317,32 @@ def text_conflict(number, base):
 
 def text_tests(number):
     return f"The tests fail on merge request !{number}, so it was not merged; it is back with the programmer."
+
+
+def text_deployed(url, sha):
+    return f"This is live: {url} now runs {sha[:10]}."
+
+
+def text_deploy_failed(url, sha, error, public_url):
+    return (f"The deploy of {sha[:10]} to {url} failed, and the version before it is still running: {error}\n"
+            f"It is tried again on the next merge, or with \"Deploy again\" on the factory's page ({public_url}).")
+
+
+def say(db, client_for, run_id, issue_key, step, text, log=print):
+    """A comment on a run's ticket, at most once per (run, step); the run's `jira` event is the mark. Never raises.
+    client_for() -> a Client (called only when there is something to post)."""
+    try:
+        if db.one("SELECT 1 AS x FROM run_events WHERE run_id = %s AND kind = 'jira' AND data->>'step' = %s", run_id, step):
+            return
+        try:
+            c = client_for()
+            if c.ok:
+                c.comment(issue_key, text)
+                data = {"step": step, "text": text, "told": True}
+            else:
+                data = {"step": step, "told": False}
+        except Exception as e:  # noqa: BLE001  nothing depends on Jira; tried once
+            data = {"step": step, "told": False, "error": str(e)[:200]}
+        db.emit(run_id, "jira", data)
+    except Exception as e:  # noqa: BLE001
+        log(f"run {run_id}: say_jira {step}: {type(e).__name__}: {e}")

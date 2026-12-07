@@ -308,7 +308,7 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **New projects, served.** Tell the orchestrator "start a guestbook web app": it makes a repository from a template,
   and every merge is deployed to a VM at an address of its own.
 - **The factory builds itself.** This repository is one of a factory's own: a ticket against it is coded, reviewed
-  and merged like any other, and the merge becomes the hub, with a health check and a rollback.
+  and merged like any other, and the merge becomes the hub, with a health check and a rollback. Each ticket in a deploy is told on Jira whether it went live or failed (and why).
 
 ## Limits, said plainly
 

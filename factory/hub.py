@@ -141,14 +141,7 @@ class Hub:
 
     @staticmethod
     def read_oauth_app(cfg):
-        """The Atlassian app's credentials from the hub's home, or None (OAuth off)."""
-        try:
-            d = json.loads(config.read_secret(cfg, "jira-oauth.json") or "")
-        except ValueError:
-            return None
-        if isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k] for k in ("client_id", "client_secret")):
-            return {"client_id": d["client_id"], "client_secret": d["client_secret"]}
-        return None
+        return jiraconn.read_oauth_app(cfg)
 
     def start(self):
         threading.Thread(target=self.listen_forever, daemon=True, name="listen").start()
