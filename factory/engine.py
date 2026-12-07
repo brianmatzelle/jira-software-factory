@@ -29,7 +29,7 @@ import traceback
 
 import psycopg
 
-from . import checkpoint, config, forge as forgemod, jira, sosa as sosamod
+from . import checkpoint, config, forge as forgemod, jira, jiraconn, sosa as sosamod
 from .db import LIVE, TERMINAL
 from .sosa import q
 
@@ -51,8 +51,9 @@ def log(msg):
 
 
 class Engine:
-    def __init__(self, cfg, db, sosa, forge, apps=None):
+    def __init__(self, cfg, db, sosa, forge, apps=None, oauth_app=None):
         self.cfg, self.db, self.sosa, self.forge, self.apps = cfg, db, sosa, forge, apps
+        self.oauth_app = oauth_app
         self.me = f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(3)}"
         self.lease = int(cfg["limits"]["lease_s"])
         self.drivers = {}            # run id -> thread
@@ -238,13 +239,23 @@ class Engine:
         self.link_jira(done, f"Software factory: run {rid} ({state})", resolved=state == "merged")
         self.tell_jira(done)
 
+    def jira_conf(self, run):
+        """The factory's jira settings to write back with: fresh OAuth tokens when it has an OAuth connection."""
+        conf = run["f_jira"] or {}
+        if conf.get("oauth"):
+            return jiraconn.fresh(self.db, self.oauth_app, run["factory_id"]) or {}
+        return conf
+
+    def jira_client(self, run):
+        return jira.Client(self.jira_conf(run))
+
     def link_jira(self, run, title, resolved=False):
         """The ticket's remote link to this run's trace; best effort, and the same globalId updates it in place."""
-        c = jira.Client(run["f_jira"] or {})
-        if not c.ok:
-            return
         rid, key = run["id"], run["issue_key"]
         try:
+            c = self.jira_client(run)
+            if not c.ok:
+                return
             c.link(key, jira.run_url(self.cfg["hub"]["public_url"], rid), title, jira.link_global_id(run["factory_id"], key), resolved=resolved)
             text = f"Jira ticket {key} links to this run's live trace"
             if not self.db.one("SELECT 1 AS x FROM run_events WHERE run_id = %s AND kind = 'status' AND data->>'text' = %s", rid, text):
@@ -253,10 +264,11 @@ class Engine:
             self.db.emit(rid, "status", {"text": f"Jira wasn't given the link ({str(e)[:200]})"})
 
     def tell_jira(self, run):
-        c = jira.Client(run["f_jira"] or {})
-        if not c.ok:
-            return
         try:
+            conf = self.jira_conf(run)
+            c = jira.Client(conf)
+            if not c.ok:
+                return
             # the merge request (its page on the forge needs the factory's sign-in) and the run's trace
             pub = (self.cfg["services"]["git"].get("public_url") or "").rstrip("/")
             mr = f"merge request !{run['pr_number']} in {run['repo']}" + (f" ({pub}{run['pr_url']})" if pub and run["pr_url"] else "") if run["pr_number"] else None
@@ -265,7 +277,7 @@ class Engine:
                 app = self.db.one("SELECT host FROM apps WHERE factory_id = %s AND repo = %s AND live_sha IS NOT NULL", run["factory_id"], run["repo"])
                 c.comment(run["issue_key"], f"The factory merged this: {mr}, after {run['rounds']} round(s) of requested changes."
                           + (f" The app is at https://{app['host']}" if app else "") + f" Trace: {where}")
-                want = (run["f_jira"] or {}).get("done_transition")
+                want = conf.get("done_transition")
                 went = c.transition(run["issue_key"], want)
                 self.db.emit(run["id"], "status", {"text": f"{run['issue_key']} is now {went} in Jira" if went else
                              f"Jira has no move to {want or 'a done status'} from where {run['issue_key']} is; it was left there"})

@@ -16,6 +16,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "factory"))
 import gitinfo  # noqa: E402
 import jira  # noqa: E402
+import jiraconn  # noqa: E402
 import jiraoauth as jo  # noqa: E402
 import policy  # noqa: E402
 
@@ -687,6 +688,90 @@ class JiraOAuth(unittest.TestCase):
         c = jira.Client({"site": "https://s.atlassian.net/", "email": "e", "token": "t"})
         self.assertEqual((c.base, c.ok), ("https://s.atlassian.net", True))
         self.assertEqual(c.auth, "Basic " + base64.b64encode(b"e:t").decode())
+
+
+class FakeDB:
+    """One factory row in memory; the SQL is matched by its shape."""
+
+    def __init__(self, j):
+        self.row = json.dumps(j)
+        self.writes = 0
+
+    def tx(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+    def one(self, sql, *a):
+        return {"jira": json.loads(self.row)}
+
+    def q(self, sql, *a):
+        self.writes += 1
+        self.row = a[0]
+        return []
+
+    @property
+    def jira(self):
+        return json.loads(self.row)
+
+
+CONN_APP = {"client_id": "i", "client_secret": "s"}
+
+
+def conn(exp, **extra):
+    return {"done_transition": "Done", "token": "api", "oauth": {"cloud_id": "c", "site": "https://x.atlassian.net", "access_token": "old-a",
+            "refresh_token": "old-r", "expires_at": exp, "connected_at": 1, "error": None}, **extra}
+
+
+class JiraConn(unittest.TestCase):
+    def test_due(self):
+        self.assertTrue(jiraconn.due({"expires_at": 900}, 1000))
+        self.assertTrue(jiraconn.due({"expires_at": 1100}, 1000))
+        self.assertFalse(jiraconn.due({"expires_at": 5000}, 1000))
+        self.assertTrue(jiraconn.due({}, 1000))
+
+    def test_good_token_is_returned_untouched(self):
+        db, calls = FakeDB(conn(5000)), []
+        got = jiraconn.fresh(db, CONN_APP, "f", 1000, refresh=lambda *a: calls.append(a))
+        self.assertEqual(got, db.jira)
+        self.assertEqual((calls, db.writes), ([], 0))
+
+    def test_due_token_is_refreshed_and_stored(self):
+        db, calls = FakeDB(conn(1050)), []
+
+        def rf(app, tok):
+            calls.append(tok)
+            return {"access_token": "new-a", "refresh_token": "new-r", "expires_in": 3600}
+        got = jiraconn.fresh(db, CONN_APP, "f", 1000, refresh=rf)
+        self.assertEqual(calls, ["old-r"])
+        oa = db.jira["oauth"]
+        self.assertEqual((oa["access_token"], oa["refresh_token"], oa["expires_at"]), ("new-a", "new-r", 4600))
+        self.assertEqual((db.jira["done_transition"], db.jira["token"], oa["cloud_id"]), ("Done", "api", "c"))
+        self.assertEqual(got, db.jira)
+
+    def test_refused_refresh_marks_the_connection(self):
+        db = FakeDB(conn(1050))
+
+        def rf(app, tok):
+            raise jo.OAuthError(403, "x" * 300)
+        self.assertIsNone(jiraconn.fresh(db, CONN_APP, "f", 1000, refresh=rf))
+        oa = db.jira["oauth"]
+        self.assertEqual(oa["error"], "Atlassian no longer accepts this connection (" + "x" * 150 + "); connect again")
+        self.assertEqual((oa["access_token"], oa["refresh_token"]), ("old-a", "old-r"))
+        self.assertIsNone(jiraconn.fresh(db, CONN_APP, "f", 1000, refresh=rf))  # an errored connection isn't tried again
+
+    def test_other_failures_raise_and_change_nothing(self):
+        db = FakeDB(conn(1050))
+        before = db.row
+
+        def rf(app, tok):
+            raise jo.OAuthError(503, "down")
+        with self.assertRaises(jo.OAuthError):
+            jiraconn.fresh(db, CONN_APP, "f", 1000, refresh=rf)
+        self.assertEqual((db.row, db.writes), (before, 0))
+
+    def test_no_oauth_or_no_app(self):
+        self.assertIsNone(jiraconn.fresh(FakeDB({"token": "t"}), CONN_APP, "f", 1000))
+        self.assertIsNone(jiraconn.fresh(FakeDB(conn(5000)), None, "f", 1000))
 
 
 if __name__ == "__main__":
