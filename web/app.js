@@ -46,7 +46,26 @@ async function sse(path, headers, on, signal) {
 }
 
 // -- signing in
-function show(signedIn) { $('signin').classList.toggle('hidden', signedIn); $('app').classList.toggle('hidden', !signedIn); }
+let signupAsked = false;
+function show(signedIn) {
+  $('signin').classList.toggle('hidden', signedIn); $('app').classList.toggle('hidden', !signedIn);
+  if (!signedIn && !signupAsked) {                  // "Sign up with Jira" appears only when this host has the app's credentials
+    signupAsked = true;
+    fetch('/health').then((r) => r.json()).then((h) => { if (h && h.jira_signup === true) $('jira-card').classList.remove('hidden'); }).catch(() => {});
+  }
+}
+// -- #welcome=<code>: the end of signing up with Jira. The code is good once; it buys the new factory's key.
+const welcomeHash = () => (/^#welcome=([A-Za-z0-9_-]+)$/.exec(location.hash) || [])[1] || null;
+async function openWelcome(code) {
+  history.replaceState(null, '', '/');
+  try {
+    const d = await api('POST', '/v1/welcome', { code });
+    token = d.token; localStorage.setItem('factory.token', token);
+    await open();
+    const n = $('token-once'); n.classList.remove('hidden');
+    n.textContent = 'This factory\'s key, shown once. Keep it: it opens the factory here and is the Bearer token for its API. ' + d.token;
+  } catch (err) { show(false); $('signin-error').textContent = err.message; }
+}
 async function open() {
   try { factory = await api('GET', '/v1/factory'); }
   // only the hub's own refusal forgets the key: a read cut short (a reload, the network, a restart of the hub) keeps it for the next try
@@ -378,4 +397,4 @@ $('run-retry').addEventListener('click', async () => {
 
 const joining = location.pathname === '/join';
 if (joining) $('open-card').classList.add('hidden');
-if (shareHash()) openShared(shareHash()); else if (token && !joining) open(); else show(false);
+if (welcomeHash()) openWelcome(welcomeHash()); else if (shareHash()) openShared(shareHash()); else if (token && !joining) open(); else show(false);

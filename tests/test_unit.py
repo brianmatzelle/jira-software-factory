@@ -19,6 +19,7 @@ import jira  # noqa: E402
 import jiraconn  # noqa: E402
 import jiraoauth as jo  # noqa: E402
 import policy  # noqa: E402
+import welcome  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 try:
@@ -984,6 +985,41 @@ class PrivacyPage(unittest.TestCase):
         self.assertIn("Starting Software", html)
         self.assertNotIn("<script", html)
         self.assertNotIn("style=", html)
+
+
+
+class WelcomeTests(unittest.TestCase):
+    def test_once(self):
+        o = welcome.Once()
+        c = o.put({"a": 1}, 100)
+        self.assertEqual(o.take(c, 101), {"a": 1})
+        self.assertIsNone(o.take(c, 102))
+        self.assertIsNone(o.take("nope", 102))
+        self.assertIsNone(o.take(None, 102))
+        c2 = o.put(1, 100)
+        self.assertIsNone(o.take(c2, 400))
+        self.assertNotEqual(o.put(1, 0), o.put(1, 0))
+
+    def test_once_drops_expired_on_put(self):
+        o = welcome.Once()
+        o.put(1, 0)
+        o.put(2, 1000)
+        self.assertEqual(len(o.items), 1)
+
+    def test_allow(self):
+        self.assertEqual(welcome.allow([], 100, 3, 60), (True, []))
+        self.assertEqual(welcome.allow([50, 60], 100, 3, 60), (True, [50, 60]))
+        self.assertEqual(welcome.allow([50, 60, 70], 100, 3, 60), (False, [50, 60, 70]))
+        self.assertEqual(welcome.allow([10, 20, 70], 100, 3, 60), (True, [70]))
+
+    def test_factory_name(self):
+        f = welcome.factory_name
+        self.assertEqual(f({"name": "startingsoftware"}), "startingsoftware")
+        self.assertEqual(f({"name": "a<b>/c; d"}), "abc d")
+        self.assertEqual(f({"url": "https://startingsoftware.atlassian.net"}), "startingsoftware")
+        self.assertEqual(f({}), "a factory")
+        self.assertEqual(f({"name": "<>"}), "a factory")
+        self.assertEqual(f(None), "a factory")
 
 
 if __name__ == "__main__":

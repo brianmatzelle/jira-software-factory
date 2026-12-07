@@ -9,6 +9,8 @@
                                        sign-up password (`factory invite`); the token is the factory's API key,
                                        shown once; everything below needs `Authorization: Bearer <token>`. The
                                        factory's orchestrator VM is made at once.
+  GET  /oauth/jira/start               sign up with Jira: Atlassian's consent, then a new factory, connected, named for the site
+  POST /v1/welcome     {code}          trade the one-time code (in the page's #welcome=) for the new factory's key, once
   GET  /v1/factory                     the factory: webhook URL and secret, repositories, policy, capacity
   PUT  /v1/factory/jira {site,email,token,done_transition}   optional: lets the factory comment on tickets (keeps `oauth`)
   POST/DELETE /v1/factory/jira/oauth      start / remove the OAuth connection;  GET /oauth/jira/callback is Atlassian's return
@@ -54,11 +56,12 @@ import urllib.parse
 
 import psycopg
 
-from . import apps as appsmod, pending as pendingmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, jiraoauth, jiraconn, policy as policymod, share as sharemod, sosa as sosamod
+from . import apps as appsmod, pending as pendingmod, chat as chatmod, config, db as dbmod, engine as enginemod, forge as forgemod, gitinfo, intake, jira as jiramod, jiraoauth, jiraconn, policy as policymod, share as sharemod, sosa as sosamod, welcome as welcomemod
 from .db import J, LIVE, TERMINAL
 
 WEB = os.path.join(config.REPO, "web")
 DEMO = os.path.join(config.REPO, "demo", "seed")
+SIGNUP = "+signup"                  # the factory id a sign-up's state carries; a real id never starts with +
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/join": ("index.html", "text/html; charset=utf-8"), "/privacy": ("privacy.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 MAX_BODY = 2 << 20
@@ -129,6 +132,10 @@ class Hub:
         self.engine = enginemod.Engine(cfg, self.db, self.sosa, self.forge, self.apps, oauth_app=self.oauth_app)
         self.chat = chatmod.Chat(cfg, self.db, self.sosa, self.make_repo)
         self.wrong = {}
+        self.welcome = welcomemod.Once()
+        self.signup_lock = threading.Lock()
+        self.signups_by = {}                    # address -> times of sign-ups
+        self.signups = []                       # times of every sign-up on the host
         self.pending_cache = {}
         self.public = cfg["hub"]["public_url"].rstrip("/")
 
@@ -225,6 +232,9 @@ class Hub:
         if not want or not isinstance(invite, str) or not secrets.compare_digest(invite.strip().encode(), want.encode()):
             tries.append(t)
             raise Refused(403, "invite", "that isn't the password")
+        return self.new_factory(name, where)
+
+    def new_factory(self, name, where):
         name = re.sub(r"[^\w .-]", "", str(name or ""))[:60].strip() or "a factory"
         fid = "f" + secrets.token_hex(4)
         token, secret = "fct_" + secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -388,7 +398,7 @@ class Hub:
         return r
 
     def health(self):
-        out = {"ok": True, "commit": self.commit[:10] if self.commit else None}
+        out = {"ok": True, "commit": self.commit[:10] if self.commit else None, "jira_signup": self.oauth_app is not None}
         for name, fn in (("database", lambda: self.db.one("SELECT 1 AS ok")), ("sosad", self.sosa.health),
                          ("git", lambda: self.forge.healthy() or (_ for _ in ()).throw(OSError("not answering")))):
             try:
@@ -592,12 +602,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not one("code"):
             return self.page(400, "Jira was not connected: Atlassian sent no code.")
         redirect_uri = hub.public + "/oauth/jira/callback"
+        signup, made = fid == SIGNUP, None
         try:
             now = int(time.time())
             tk = jiraoauth.tokens(jiraoauth.exchange(app, one("code"), redirect_uri), now)
             res = jiraoauth.resources(tk["access_token"]) or []
             if not res:
                 return self.page(400, "Jira was not connected: the consent covered no Jira site.")
+            if signup:
+                refused = self.signup_gate(res[0])
+                if refused:
+                    return refused
+                try:
+                    made = hub.new_factory(welcomemod.factory_name(res[0]), self.where())
+                except Refused as e:
+                    return self.page(502, e.message if hasattr(e, "message") else str(e))
+                with hub.signup_lock:
+                    hub.signups_by.setdefault(self.where(), []).append(time.time())
+                    hub.signups.append(time.time())
+                fid = made["id"]
             with db.tx():
                 row = db.one("SELECT jira FROM factories WHERE id = %s FOR UPDATE", fid)
                 if row is None:
@@ -614,7 +637,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             jiraconn.upkeep(db, app, fid, hub.webhook_url(fid))
         except Exception as e:  # noqa: BLE001
             log(f"factory {fid}: webhook after connecting: {type(e).__name__}: {e}")
+        if signup:
+            code = hub.welcome.put({"token": made["token"], "name": made["name"]}, time.time())
+            return self.redirect(hub.public + "/#welcome=" + code)
         return self.redirect(hub.public + "/")
+
+    def signup_gate(self, resource):
+        """None if a factory may be made for this Jira site now, else the page that says why not."""
+        hub = self.hub
+        taken = hub.db.one("SELECT 1 AS x FROM factories WHERE jira #>> '{oauth,cloud_id}' = %s LIMIT 1", str(resource["id"]))
+        if taken:
+            return self.page(409, f"A factory is already connected to {resource.get('url')}. Open it with its key, or ask whoever connected it for the key.")
+        now = time.time()
+        with hub.signup_lock:
+            ok1, kept = welcomemod.allow(hub.signups_by.get(self.where(), []), now, 3, 3600)
+            hub.signups_by[self.where()] = kept
+            ok2, hub.signups = welcomemod.allow(hub.signups, now, 20, 86400)
+        if not (ok1 and ok2):
+            return self.page(429, "Too many factories were made just now. Try again in an hour.")
+        return None
 
     def route(self, method):
         url = urllib.parse.urlparse(self.path)
@@ -644,6 +685,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/v1/factories" and method == "POST":
             b = self.body()
             return self.reply(201, {"ok": True, **hub.make_factory(b.get("name"), b.get("invite"), self.where())})
+        if path == "/v1/welcome" and method == "POST":
+            got = hub.welcome.take(self.body().get("code"), time.time())
+            if got is None:
+                return self.reply(404, {"ok": False, "error": "welcome", "message": "that sign-up link has been used or has expired"})
+            return self.reply(200, {"ok": True, "token": got["token"], "name": got["name"]})
+        if method == "GET" and path == "/oauth/jira/start":
+            app = hub.oauth_app
+            if app is None:
+                return self.page(404, "Signing up with Jira isn't set up on this factory host.")
+            return self.redirect(jiraoauth.authorize_url(app["client_id"], hub.public + "/oauth/jira/callback",
+                                                         jiraoauth.make_state(app["client_secret"], SIGNUP, time.time())))
         if method == "GET" and path == "/oauth/jira/callback":
             return self.jira_callback(qs)
         if not path.startswith("/v1/"):

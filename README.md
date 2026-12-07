@@ -123,11 +123,12 @@ Run states: `queued → provisioning → coding ⇄ reviewing → merging → me
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health`):
+API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, `GET /oauth/jira/start` (sign up with Jira), `POST /v1/welcome`, a shared run, `GET /oauth/jira/callback` (Atlassian's return), `GET /privacy` and `GET /health` (`{ok, commit, jira_signup, ...}`; `jira_signup` is whether the host has the Jira app's credentials):
 
 | | |
 | --- | --- |
 | `POST /v1/factories {name, invite}` | make a factory (`invite` is the sign-up password) → `{id, token, webhook_url, webhook_secret}`; `/join` is the page for it |
+| `GET /oauth/jira/start`, `POST /v1/welcome {code}` | sign up with Jira: the first sends the browser to Atlassian and, after the consent, the hub makes and connects a factory and sends the browser to `/#welcome=<code>`; the second trades that one-time code (once, five minutes) for `{ok, token, name}` |
 | `GET /v1/factory` | the factory as its page shows it: repositories, templates, policy, Jira connection, capacity |
 | `PUT /v1/factory/jira {site, email, token, done_transition?}` | connect Jira for writing back (checked against the site), or disconnect; with only `done_transition` it sets where merged tickets go (`""` clears it) |
 | `POST /v1/factory/jira/oauth`, `DELETE /v1/factory/jira/oauth` | start the OAuth connection (→ `{ok, url}`, the Atlassian page to send the browser to), or remove it |
@@ -342,8 +343,10 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **A shared run's link is its only check.** Whoever has it reads that run's trace, which is whatever the agents
   wrote and ran. The token is one more plain column, the two reads are not rate-limited, and a stream already open
   when sharing stops runs to its end.
-- **Sign-up is behind one shared password** (`/join`), since every factory spends the host's model key. There are
-  no per-person accounts: a factory's key is its only credential, shown once.
+- **Sign-up at `/join` is behind one shared password**, since every factory spends the host's model key. Signing up
+  with Jira (`/oauth/jira/start`) is open to anyone with a Jira site, one factory per site, at most 3 an hour from
+  one address and 20 a day on the host (counted in memory: a restart of the hub forgets them). There are no
+  per-person accounts: a factory's key is its only credential, shown once.
 
 ## Run it
 
