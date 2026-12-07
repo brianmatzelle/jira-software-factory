@@ -377,3 +377,7 @@ demo/seed/              a small library a repository can start as (`POST /v1/rep
 docs/                   beyond-the-prompt.md: served apps, and the factory building itself
 tests/                  unit tests: no VM, database or network needed
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
