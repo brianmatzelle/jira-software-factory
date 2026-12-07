@@ -39,6 +39,9 @@
     <div class="col">
       <section class="card" id="setup">
         <h2>Connect Jira</h2>
+        <div id="oauth-box" class="hidden"></div>
+        <details id="manual" class="bare" open>
+          <summary>Or paste a webhook by hand</summary>
         <p class="muted">In Jira: Settings, System, WebHooks, Create a webhook. Paste this URL and secret, and tick "Issue: created, updated".</p>
         <dl>
           <dt>URL</dt><dd><code id="hook-url"></code></dd>
@@ -56,6 +59,7 @@
             <div class="row"><button>Save</button><button type="button" id="jira-clear" class="quiet">Disconnect</button></div>
           </form>
           <p id="jira-error" class="error"></p>
+        </details>
         </details>
         <div id="git-box" class="hidden">
           <h2>Merge requests</h2>

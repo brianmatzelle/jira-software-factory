@@ -55,6 +55,58 @@ def _is_status(item):
     return str(item.get("field") or "").lower() == "status"
 
 
+def _scalar(v):
+    return v if isinstance(v, (str, int, float)) and not isinstance(v, bool) else None
+
+
+def _pick(src, keys):
+    """The scalar values of `keys` in `src`, only those it has."""
+    if not isinstance(src, dict):
+        return {}
+    return {k: src[k] for k in keys if _scalar(src.get(k)) is not None}
+
+
+def slim(payload):
+    """A webhook payload reduced to what the hub uses, from an allow-list: nothing about people (no user, comment,
+    reporter, assignee, creator, custom field, or changelog item about anything but the status). Pure; never raises.
+    parse(slim(p)) == parse(p)."""
+    out = {"_slim": True}
+    try:
+        if not isinstance(payload, dict):
+            return out
+        out.update(_pick(payload, ("webhookEvent", "issue_event_type_name", "timestamp")))
+        if isinstance(payload.get("timestamp"), str) and not payload["timestamp"].isdigit():
+            out.pop("timestamp", None)
+        ids = payload.get("matchedWebhookIds")
+        if isinstance(ids, list):
+            out["matchedWebhookIds"] = [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
+        cl = payload.get("changelog")
+        if isinstance(cl, dict) and isinstance(cl.get("items"), list):
+            out["changelog"] = {"items": [_pick(i, ("field", "fieldId", "fromString", "toString"))
+                                          for i in cl["items"] if _is_status(i)]}
+        issue = payload.get("issue")
+        if isinstance(issue, dict):
+            oi = _pick(issue, ("id", "key", "self"))
+            f = issue.get("fields")
+            if isinstance(f, dict):
+                of = _pick(f, ("summary",))
+                if "description" in f and f["description"] is not None:
+                    d = f["description"]
+                    of["description"] = d if isinstance(d, str) else _text(d)
+                if isinstance(f.get("labels"), list):
+                    of["labels"] = [x for x in f["labels"] if _scalar(x) is not None]
+                if isinstance(f.get("components"), list):
+                    of["components"] = [_pick(c, ("name",)) for c in f["components"] if isinstance(c, dict)]
+                for k, sub in (("project", ("key", "name")), ("issuetype", ("name",)), ("status", ("name",))):
+                    if isinstance(f.get(k), dict):
+                        of[k] = _pick(f[k], sub)
+                oi["fields"] = of
+            out["issue"] = oi
+    except Exception:  # noqa: BLE001  never raises
+        return {"_slim": True}
+    return out
+
+
 def parse(payload):
     """-> {"event", "at", "issue": {...}, "status_to", "status_from"} or None when the payload carries no issue.
     Only what the factory uses, by name; everything else in the payload is kept in the delivery row as it came."""
@@ -108,6 +160,11 @@ class Client:
         self.base = GATEWAY + conf["cloud_id"] if conf.get("cloud_id") else self.site
         self.auth = "Basic " + base64.b64encode(f"{conf.get('email')}:{conf.get('token')}".encode()).decode()
         self.ok = bool(self.site and conf.get("email") and conf.get("token"))
+        oa = conf.get("oauth")
+        if isinstance(oa, dict) and oa.get("cloud_id") and oa.get("access_token"):  # an OAuth app wins over a pasted token
+            self.base = GATEWAY + oa["cloud_id"]
+            self.auth = "Bearer " + oa["access_token"]
+            self.ok = True
 
     def call(self, method, path, body=None):
         req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), method=method,
