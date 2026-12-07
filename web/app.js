@@ -120,6 +120,13 @@ function waitingLine(pend, auto, gitUrl) {
   parts.forEach((p, i) => { if (i) span.append(i === parts.length - 1 ? ' and ' : ', '); span.append(p); });
   return span;
 }
+let gitPassword = '', gitPassShown = false;
+function showGitPass() {
+  $('git-pass').textContent = gitPassShown ? gitPassword : '••••••••';
+  $('git-pass-toggle').textContent = gitPassShown ? 'Hide' : 'Show';
+}
+document.addEventListener('click', e => { if (e.target.id === 'git-pass-toggle') { gitPassShown = !gitPassShown; showGitPass(); } });
+
 function renderFactory() {
   $('fac-name').textContent = factory.name;
   $('hook-url').textContent = factory.webhook_url; $('hook-secret').textContent = factory.webhook_secret;
@@ -156,7 +163,7 @@ function renderFactory() {
   if (!factory.repos.length) ul.append(el('li', 'muted', 'None yet. Add one so tickets have somewhere to go.'));
   const g = factory.git;
   $('git-box').classList.toggle('hidden', !g);
-  if (g) { $('git-url').textContent = g.url; $('git-url').href = g.url; $('git-user').textContent = g.user; $('git-pass').textContent = g.password; }
+  if (g) { $('git-url').textContent = g.url; $('git-url').href = g.url; $('git-user').textContent = g.user; gitPassword = g.password; showGitPass(); }
   const j = factory.jira || {};
   $('jira-state').textContent = j.connected ? `on, as ${j.email}` + `, merged tickets go to ${j.done_transition || 'done'}` : 'off';
   if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
