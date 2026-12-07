@@ -37,7 +37,7 @@ What does not hold yet is in [Limits](#limits-said-plainly).
 ```
  Jira Cloud ──webhook (HMAC)──► cloudflared tunnel ──► hub (one Python process, 127.0.0.1:8800)
                                                         │   intake: verify, dedupe, upsert Issue, queue Run   (one transaction)
- browser ◄── SSE, resumable by seq ────────────────────┤   scheduler: capacity, leases, adoption of orphaned runs
+ browser ◄── SSE, resumable by seq ─────────────────────┤   scheduler: capacity, leases, adoption of orphaned runs
                                                         │   run driver: provision → code → review → merge
                                                         │   orchestrator chat: plain words → routing policy
                                    ┌────────────────────┼─────────────────────────────┐
