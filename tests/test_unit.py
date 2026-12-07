@@ -1392,6 +1392,80 @@ class MergeGate(unittest.TestCase):
         self.assertTrue(os.path.isfile(p) and os.access(p, os.X_OK))
 
 
+class DeployAfterJira(unittest.TestCase):
+    """finish() asks for the factory's own deploy only after the ticket has been told."""
+
+    def make(self, kind="self", auto=True, boom=None):
+        engine = MergeGate().engine()
+        from factory import forge
+        calls, events = [], []
+        run = {"id": 5, "issue_key": "KAN-9", "factory_id": 1, "repo": "r", "box": None, "reviewer_box": None,
+               "group_key": "x", "branch": "b", "f_jira": {}}
+
+        class DB:
+            def move(s, *a, **k):
+                calls.append("move")
+                return True
+
+            def one(s, sql, *a):
+                return {"host": "h.x", "kind": kind, "auto": auto}
+
+            def emit(s, rid, k, d):
+                events.append(d.get("text"))
+
+        class Apps:
+            def want_head(s, fid, repo):
+                calls.append("want_head")
+                if boom:
+                    raise forge.ForgeError(502, "forge down")
+                return "a" * 40
+
+        e = engine.Engine.__new__(engine.Engine)
+        e.db, e.apps, e.me = DB(), Apps(), "me"
+        e.sosa = None
+        e.load = lambda rid: run
+        e.link_jira = lambda r, t, resolved=False: calls.append("link_jira")
+        e.tell_jira = lambda r: calls.append("tell_jira")
+        return e, run, calls, events
+
+    def test_after_jira(self):
+        e, run, calls, ev = self.make()
+        e.finish(run, "merged", None)
+        self.assertEqual(calls, ["move", "link_jira", "tell_jira", "want_head"])
+        self.assertTrue(any("is to be deployed" in t for t in ev))
+
+    def test_auto_off(self):
+        e, run, calls, ev = self.make(auto=False)
+        e.finish(run, "merged", None)
+        self.assertNotIn("want_head", calls)
+        self.assertTrue(any("'Deploy' on the factory's page" in t for t in ev))
+
+    def test_failed_and_cancelled(self):
+        for st in ("failed", "cancelled"):
+            e, run, calls, ev = self.make()
+            e.finish(run, st, "x")
+            self.assertNotIn("want_head", calls)
+
+    def test_forge_error(self):
+        e, run, calls, ev = self.make(boom=True)
+        e.finish(run, "merged", None)
+        self.assertTrue(any("wasn't started" in t for t in ev))
+
+    def test_other_kinds_deploy_from_merging(self):
+        e, run, calls, ev = self.make(kind="app")
+        e.finish(run, "merged", None)
+        self.assertNotIn("want_head", calls)          # not a second time from finish
+        e.db.one = lambda sql, *a: {"host": "h.x", "kind": "app", "auto": True, "state": "live",
+                                     "want_sha": "a" * 40, "live_sha": "a" * 40, "error": None}
+        e.deploy(run)
+        self.assertEqual(calls.count("want_head"), 1)
+
+    def test_self_not_deployed_from_merging(self):
+        e, run, calls, ev = self.make()
+        e.deploy(run)
+        self.assertNotIn("want_head", calls)
+
+
 @unittest.skipIf(apps is None, "PyYAML isn't installed here")
 class SmokeCheck(unittest.TestCase):
     SHA = "a" * 40

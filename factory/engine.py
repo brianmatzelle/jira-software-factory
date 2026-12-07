@@ -282,6 +282,11 @@ class Engine:
         done = self.load(rid)
         self.link_jira(done, f"Software factory: run {rid} ({state})", resolved=state == "merged")
         self.tell_jira(done)
+        if state == "merged":
+            # Last, so the hub's restart cannot cut off the ticket's move to Done. If this hub dies in the second or two
+            # between the run becoming merged and here, the deploy is never asked for; the factory's page shows the merged
+            # tickets the running commit lacks, with "Deploy" to put them live.
+            self.deploy_self(done)
 
     def jira_conf(self, run):
         """The factory's jira settings to write back with: fresh OAuth tokens when it has an OAuth connection."""
@@ -654,8 +659,30 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         self.deploy(run)
         return "merged", {}
 
+    def deploy_self(self, run):
+        """The factory's own code is deployed (selfdeploy.py puts it in place and restarts the hub), so nothing waits here.
+        It is asked for from finish(), after the ticket has been told of the merge, and never raises."""
+        rid, fid, repo = run["id"], run["factory_id"], run["repo"]
+        url = ""
+        try:
+            app = self.apps and self.db.one("SELECT host, kind, auto FROM apps WHERE factory_id = %s AND repo = %s", fid, repo)
+            if not app or app["kind"] != "self":
+                return
+            url = f"https://{app['host']}"
+            if not app["auto"]:
+                return self.db.emit(rid, "status", {"text": f"merged. This is the factory's own code: 'Deploy' on the factory's page puts it on {url}"})
+            sha = self.apps.want_head(fid, repo)
+            self.db.emit(rid, "status", {"text": f"{sha[:10]} is to be deployed to {url}: its tests on the host, then the hub restarts on it. "
+                                                 "How that went is on the factory's page, and the ticket is told."})
+        except Exception as e:  # noqa: BLE001  the run is merged whatever this does
+            try:
+                self.db.emit(rid, "status", {"text": f"the deploy to {url} wasn't started ({str(e)[:200]})"})
+            except Exception as e2:  # noqa: BLE001
+                log(f"run {rid}: deploy: {e2}")
+
     def deploy(self, run):
-        """A served repository's merge is deployed: the deployer (apps.py) is told the base branch moved, and the
+        """A served repository's merge is deployed (the factory's own code is not: deploy_self asks for that from finish(),
+        once the ticket has been told of the merge): the deployer (apps.py) is told the base branch moved, and the
         run's trace says how that went. The run is merged whatever the deploy does; a version that won't come up
         leaves the one before it serving, and the app's row says why."""
         rid, fid, repo = run["id"], run["factory_id"], run["repo"]
@@ -663,15 +690,8 @@ echo "$(git rev-parse HEAD) $(git rev-list --count "origin/{run['base']}..HEAD")
         if not app:
             return
         url = f"https://{app['host']}"
-        if app["kind"] == "self":       # this hub's own code: selfdeploy.py puts it in place and restarts the hub, so nothing waits here
-            if not app["auto"]:
-                return self.db.emit(rid, "status", {"text": f"merged. This is the factory's own code: 'Deploy' on the factory's page puts it on {url}"})
-            try:
-                sha = self.apps.want_head(fid, repo)
-            except forgemod.ForgeError as e:
-                return self.db.emit(rid, "status", {"text": f"the deploy to {url} wasn't started ({str(e)[:200]})"})
-            return self.db.emit(rid, "status", {"text": f"{sha[:10]} is to be deployed to {url}: its tests on the host, then the hub restarts on it. "
-                                                        "How that went is on the factory's page, and the ticket is told."})
+        if app["kind"] == "self":       # the factory's own code is asked for from finish(), once the ticket has been told
+            return
         try:
             sha = self.apps.want_head(fid, repo)
         except forgemod.ForgeError as e:

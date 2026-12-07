@@ -311,7 +311,7 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **New projects, served.** Tell the orchestrator "start a guestbook web app": it makes a repository from a template,
   and every merge is deployed to a VM at an address of its own.
 - **The factory builds itself.** This repository is one of a factory's own: a ticket against it is coded, reviewed
-  and merged like any other, and the merge becomes the hub, with a health check and a rollback. After the restart the deployer checks that `/health` says ok and names the new commit, that `/` and every script and stylesheet it refers to load, that `/privacy` answers and that `/v1/apps` answers JSON without a 5xx; any miss puts the old commit back. Each ticket in a deploy is told on Jira whether it went live or failed (and why).
+  and merged like any other, and the merge becomes the hub (the deploy is asked for once the ticket has been told of the merge, so the restart cannot cut that off), with a health check and a rollback. After the restart the deployer checks that `/health` says ok and names the new commit, that `/` and every script and stylesheet it refers to load, that `/privacy` answers and that `/v1/apps` answers JSON without a 5xx; any miss puts the old commit back. Each ticket in a deploy is told on Jira whether it went live or failed (and why).
 
 ## Limits, said plainly
 

@@ -8,7 +8,7 @@ DSN and the forge's admin token. So it is not the hub that deploys it. This is a
 back:
 
     1. the row: `apps` has one row of kind 'self'. want_sha is the commit that should run, live_sha the one that
-       does. A merge sets want_sha when the row's `auto` is on; otherwise the owner asks from the page;
+       does. A merge sets want_sha when the row's `auto` is on, once the ticket has been told of the merge (engine.finish); otherwise the owner asks from the page;
     2. fetch the base branch from the git VM into the host's checkout. Only a fast-forward is taken: a checkout
        with uncommitted changes, or with commits the forge doesn't have, is left alone and the row says why;
     3. test the commit in a worktree of its own, with the hub's Python: the unit tests, and an import of the hub;
