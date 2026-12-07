@@ -423,3 +423,18 @@ $('run-retry').addEventListener('click', async () => {
 const joining = location.pathname === '/join';
 if (joining) $('open-card').classList.add('hidden');
 if (welcomeHash()) openWelcome(welcomeHash()); else if (shareHash()) openShared(shareHash()); else if (token && !joining) open(); else show(false);
+
+// each column of the page can be minimized or expanded; the choice is kept in this browser
+(() => {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('factory.cols') || '{}'); } catch (e) { saved = {}; }
+  document.querySelectorAll('.col[data-col]').forEach((col) => {
+    const btn = col.querySelector('.col-toggle');
+    const set = (min) => { col.classList.toggle('min', min); btn.setAttribute('aria-expanded', String(!min)); };
+    set(!!saved[col.dataset.col]);
+    btn.addEventListener('click', () => {
+      const min = !col.classList.contains('min'); set(min); saved[col.dataset.col] = min;
+      try { localStorage.setItem('factory.cols', JSON.stringify(saved)); } catch (e) { /* private mode */ }
+    });
+  });
+})();

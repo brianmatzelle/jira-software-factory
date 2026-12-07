@@ -1211,6 +1211,18 @@ class ChatMarkdownAssets(unittest.TestCase):
         html = self.read("web", "index.html")
         self.assertLess(html.index("/markdown.js"), html.index("/app.js"))
 
+    def test_three_collapsible_columns_in_order(self):
+        html = self.read("web", "index.html")
+        a, b, c = (html.index('data-col="%s"' % n) for n in ("profile", "orchestrator", "tickets"))
+        self.assertLess(a, b)
+        self.assertLess(b, c)
+        self.assertLess(html.index('id="setup"'), html.index('id="chat-card"'))
+        self.assertLess(html.index('id="chat-card"'), html.index('id="board-card"'))
+        self.assertEqual(html.count('class="col-toggle'), 3)
+        self.assertIn("factory.cols", self.read("web", "app.js"))
+        # a saved minimized column must not shrink a shared run's only visible column
+        self.assertIn("body.shared .columns:has(.min) { grid-template-columns: 1fr !important;", self.read("web", "style.css"))
+
     def test_renderer_builds_nodes_and_limits_links(self):
         js = self.read("web", "markdown.js")
         self.assertNotIn("innerHTML", js)

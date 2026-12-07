@@ -42,7 +42,9 @@
     <button id="signout" class="quiet">Logout</button>
   </header>
   <div class="columns">
-    <div class="col">
+    <div class="col" id="col-profile" data-col="profile">
+      <button type="button" class="col-toggle quiet" aria-expanded="true" aria-controls="col-profile-body" title="Minimize or expand">Profile settings</button>
+      <div class="col-body" id="col-profile-body">
       <section class="card" id="setup">
         <h2>Connect Jira</h2>
         <div id="oauth-box" class="hidden"></div>
@@ -86,6 +88,11 @@
         </form>
         <p id="repo-error" class="error"></p>
       </section>
+      </div>
+    </div>
+    <div class="col" id="col-orchestrator" data-col="orchestrator">
+      <button type="button" class="col-toggle quiet" aria-expanded="true" aria-controls="col-orchestrator-body" title="Minimize or expand">Orchestrator</button>
+      <div class="col-body" id="col-orchestrator-body">
       <section class="card" id="chat-card">
         <h2>Orchestrator</h2>
         <p class="muted">Tell it how tickets map to repositories and VMs ("an agent per repo, please"), or to start a project ("a new web app for a guestbook").</p>
@@ -100,8 +107,11 @@
           <pre id="policy"></pre>
         </details>
       </section>
+      </div>
     </div>
-    <div class="col">
+    <div class="col" id="col-tickets" data-col="tickets">
+      <button type="button" class="col-toggle quiet" aria-expanded="true" aria-controls="col-tickets-body" title="Minimize or expand">Tickets</button>
+      <div class="col-body" id="col-tickets-body">
       <section class="card" id="board-card">
         <h2>Tickets</h2>
         <table id="board">
@@ -127,6 +137,7 @@
         </div>
         <div id="trace" class="trace"></div>
       </section>
+      </div>
     </div>
   </div>
 </div>
