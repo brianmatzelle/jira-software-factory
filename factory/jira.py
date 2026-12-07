@@ -108,6 +108,11 @@ class Client:
         self.base = GATEWAY + conf["cloud_id"] if conf.get("cloud_id") else self.site
         self.auth = "Basic " + base64.b64encode(f"{conf.get('email')}:{conf.get('token')}".encode()).decode()
         self.ok = bool(self.site and conf.get("email") and conf.get("token"))
+        oa = conf.get("oauth")
+        if isinstance(oa, dict) and oa.get("cloud_id") and oa.get("access_token"):  # an OAuth app wins over a pasted token
+            self.base = GATEWAY + oa["cloud_id"]
+            self.auth = "Bearer " + oa["access_token"]
+            self.ok = True
 
     def call(self, method, path, body=None):
         req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), method=method,

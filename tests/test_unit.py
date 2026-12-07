@@ -16,6 +16,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "factory"))
 import gitinfo  # noqa: E402
 import jira  # noqa: E402
+import jiraoauth as jo  # noqa: E402
 import policy  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -556,6 +557,136 @@ class Checkpoint(unittest.TestCase):
         self.git("push", "-q", "-f", "origin", "HEAD:refs/heads/factory/kan-1")
         self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
         self.assertNotIn(ck, self.git("rev-list", "HEAD").split())
+
+
+APP = {"client_id": "cid-123", "client_secret": "s3cret/with+odd=chars"}
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def jwt(secret=APP["client_secret"], alg="HS256", iss="cid-123", exp=2000, ctx=True, parts=3):
+    claims = {"sub": "712020:x", "iss": iss, "exp": exp, "iat": exp - 900, "jti": "j"}
+    if ctx:
+        claims["context"] = {"cloudId": "cloud-1", "resourceType": "site"}
+    h = b64u(json.dumps({"typ": "JWT", "alg": alg}).encode())
+    c = b64u(json.dumps(claims).encode())
+    sig = b64u(hmac.new(secret.encode(), f"{h}.{c}".encode(), hashlib.sha256).digest())
+    return ".".join([h, c, sig][:parts])
+
+
+class JiraOAuth(unittest.TestCase):
+    def test_authorize_url(self):
+        from urllib.parse import urlsplit, parse_qs
+        u = jo.authorize_url("cid", "https://x.example/cb?a=b", "st.ate")
+        self.assertTrue(u.startswith(jo.AUTHORIZE + "?"))
+        self.assertIn("scope=read%3Ajira-work%20write%3Ajira-work", u)
+        self.assertNotIn("+", u)
+        q = {k: v[0] for k, v in parse_qs(urlsplit(u).query).items()}
+        self.assertEqual(q, {"audience": "api.atlassian.com", "client_id": "cid", "scope": jo.SCOPES,
+                             "redirect_uri": "https://x.example/cb?a=b", "state": "st.ate",
+                             "response_type": "code", "prompt": "consent"})
+
+    def test_state(self):
+        s = jo.make_state("k", "fac-1", 1000)
+        self.assertRegex(s, r"^[A-Za-z0-9_.-]+$")
+        self.assertEqual(jo.read_state("k", s, 1000), "fac-1")
+        self.assertEqual(jo.read_state("k", s, 1600), "fac-1")
+        self.assertIsNone(jo.read_state("k", s, 1601))
+        self.assertIsNone(jo.read_state("other", s, 1000))
+        p, sig = s.split(".")
+        self.assertIsNone(jo.read_state("k", p + "." + sig[:-2] + ("AA" if sig[-2:] != "AA" else "BB"), 1000))
+        forged = b64u(json.dumps({"f": "fac-2", "e": 9999, "n": "x"}).encode())
+        self.assertIsNone(jo.read_state("k", forged + "." + sig, 1000))
+        for junk in ["", "x", "a.b", "a.b.c", None, 5, "....", "é.é"]:
+            self.assertIsNone(jo.read_state("k", junk, 1000))
+        self.assertNotEqual(s, jo.make_state("k", "fac-1", 1000))
+
+    def test_exchange_refresh_tokens(self):
+        seen = []
+        ans = {"access_token": "A", "expires_in": 3600, "refresh_token": "R2", "scope": "x", "token_type": "Bearer"}
+        call = lambda *a, **k: seen.append((a, k)) or ans  # noqa: E731
+        self.assertIs(jo.exchange(APP, "code1", "https://x/cb", call=call), ans)
+        self.assertEqual(seen[0][0], ("POST", jo.TOKEN, {"grant_type": "authorization_code", "client_id": "cid-123",
+                                                          "client_secret": APP["client_secret"], "code": "code1", "redirect_uri": "https://x/cb"}))
+        jo.refresh(APP, "R1", call=call)
+        self.assertEqual(seen[1][0], ("POST", jo.TOKEN, {"grant_type": "refresh_token", "client_id": "cid-123",
+                                                          "client_secret": APP["client_secret"], "refresh_token": "R1"}))
+        self.assertEqual(jo.tokens(ans, 100), {"access_token": "A", "refresh_token": "R2", "expires_at": 3700})
+
+    def test_resources(self):
+        seen = []
+        jo.resources("T", call=lambda *a, **k: seen.append((a, k)) or [])
+        self.assertEqual(seen[0], (("GET", jo.RESOURCES), {"token": "T"}))
+
+    def test_verify_delivery(self):
+        v = lambda t, **k: jo.verify_delivery(APP, t, 2000, **k)  # noqa: E731
+        self.assertEqual(v("Bearer " + jwt())["context"]["cloudId"], "cloud-1")
+        self.assertIsNotNone(v("Bearer " + jwt(exp=1941)))
+        self.assertIsNone(v("Bearer " + jwt(secret="nope")))
+        self.assertIsNone(v("Bearer " + jwt(alg="none")))
+        self.assertIsNone(v("Bearer " + jwt(alg="HS512")))
+        self.assertIsNone(v("Bearer " + jwt(iss="other")))
+        self.assertIsNone(v("Bearer " + jwt(exp=1939)))
+        self.assertIsNone(v("Bearer " + jwt(ctx=False)))
+        self.assertIsNone(v("Bearer " + jwt(parts=2)))
+        self.assertIsNone(v("Basic " + jwt()))
+        self.assertIsNone(v(jwt()))
+        self.assertIsNone(v(None))
+        self.assertIsNone(v("Bearer a.b.c"))
+
+    def test_jql_for(self):
+        self.assertEqual(jo.jql_for(["KAN", "OPS"]), "project in (KAN, OPS)")
+        self.assertEqual(jo.jql_for(["KAN", 'X"Y', "a b"]), "project in (KAN)")
+        self.assertIsNone(jo.jql_for([]))
+        self.assertIsNone(jo.jql_for(['X"']))
+
+    def test_register(self):
+        seen = []
+
+        def call(*a, **k):
+            seen.append((a, k))
+            return {"webhookRegistrationResult": [{"createdWebhookId": 7}]}
+        self.assertEqual(jo.register("B", "T", "https://h/hook", "project in (KAN)", call=call), 7)
+        self.assertEqual(seen[0][0], ("POST", "B/rest/api/3/webhook", {"url": "https://h/hook", "webhooks": [
+            {"events": jo.EVENTS, "jqlFilter": "project in (KAN)"}]}))
+        bad = lambda *a, **k: {"webhookRegistrationResult": [{"errors": ["nope"]}]}  # noqa: E731
+        with self.assertRaises(jo.OAuthError) as e:
+            jo.register("B", "T", "u", "j", call=bad)
+        self.assertIn("nope", str(e.exception))
+
+    def test_projects_pages(self):
+        pages = [{"values": [{"key": "OPS"}], "isLast": False}, {"values": [{"key": "KAN"}], "isLast": True}]
+        urls = []
+        got = jo.projects("B", "T", call=lambda m, u, body=None, token=None: urls.append(u) or pages[len(urls) - 1])
+        self.assertEqual(got, ["KAN", "OPS"])
+        self.assertTrue(urls[1].endswith("maxResults=100&startAt=1"))
+
+    def test_extend_unregister(self):
+        seen = []
+        self.assertEqual(jo.extend("B", "T", [1], call=lambda *a, **k: seen.append(a) or {"expirationDate": "2027-01-05T19:18:36.510-0500"}), 1799194716)
+        jo.unregister("B", "T", [1], call=lambda *a, **k: seen.append(a))
+        self.assertEqual(seen, [("PUT", "B/rest/api/3/webhook/refresh", {"webhookIds": [1]}),
+                                ("DELETE", "B/rest/api/3/webhook", {"webhookIds": [1]})])
+
+    def test_when(self):
+        self.assertEqual(jo.when("2027-01-05T19:18:36.510-0500"), 1799194716)
+        self.assertIsNone(jo.when("yesterday"))
+        self.assertIsNone(jo.when(None))
+
+    def test_client_oauth(self):
+        c = jira.Client({"site": "https://s.atlassian.net", "email": "e", "token": "t",
+                         "oauth": {"cloud_id": "cl", "access_token": "AT"}})
+        self.assertEqual((c.base, c.auth, c.ok), (jira.GATEWAY + "cl", "Bearer AT", True))
+        c = jira.Client({"oauth": {"cloud_id": "cl", "access_token": "AT"}})
+        self.assertTrue(c.ok)
+        c = jira.Client({"site": "https://s.atlassian.net", "email": "e", "token": "t", "oauth": {"cloud_id": "cl"}})
+        self.assertTrue(c.auth.startswith("Basic "))
+        self.assertEqual(c.base, "https://s.atlassian.net")
+        c = jira.Client({"site": "https://s.atlassian.net/", "email": "e", "token": "t"})
+        self.assertEqual((c.base, c.ok), ("https://s.atlassian.net", True))
+        self.assertEqual(c.auth, "Basic " + base64.b64encode(b"e:t").decode())
 
 
 if __name__ == "__main__":
