@@ -141,8 +141,58 @@ function renderFactory() {
   const j = factory.jira || {};
   $('jira-state').textContent = j.connected ? `on, as ${j.email}` + `, merged tickets go to ${j.done_transition || 'done'}` : 'off';
   if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
+  renderOauth(j.oauth || {}, j);
   $('policy').textContent = JSON.stringify(factory.policy, null, 2); $('policy-version').textContent = factory.policy_version;
 }
+// The "Connect Jira" card's OAuth part: nothing when the hub has no app; a button, or the connection's state.
+function renderOauth(oa, j) {
+  const box = $('oauth-box'), manual = $('manual');
+  box.classList.toggle('hidden', !oa.available);
+  manual.classList.toggle('bare', !oa.available);
+  if (!oa.available) { manual.open = true; box.replaceChildren(); return; }
+  if (box.contains(document.activeElement) && box.dataset.state === (oa.connected && !oa.error ? 'on' : 'off')) return;   // do not rebuild under a person typing
+  const err = el('p', 'error');
+  const connectBtn = (label) => {
+    const b = el('button', null, label);
+    b.addEventListener('click', async () => {
+      b.disabled = true; err.textContent = '';
+      try { const r = await api('POST', '/v1/factory/jira/oauth'); location.assign(r.url); }
+      catch (e) { err.textContent = e.message; b.disabled = false; }
+    });
+    return b;
+  };
+  const kids = [];
+  if (oa.connected && !oa.error) {
+    box.dataset.state = 'on';
+    kids.push(el('p', null, `Connected to ${oa.site}.`));
+    if (oa.events) kids.push(el('p', 'muted', `Tickets from ${(oa.projects || []).join(', ')} arrive here.`));
+    else if (oa.webhook_error) kids.push(el('p', 'error', `Tickets are not arriving yet: ${oa.webhook_error}`));
+    else kids.push(el('p', 'muted', 'Setting up...'));
+    const form = el('form', 'row');
+    const done = el('input'); done.placeholder = "move merged tickets to (blank: the site's done status)"; done.autocomplete = 'off'; done.value = j.done_transition || '';
+    form.append(done, el('button', null, 'Save'));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); err.textContent = '';
+      try { await api('PUT', '/v1/factory/jira', { done_transition: done.value.trim() }); await refreshFactory(); } catch (x) { err.textContent = x.message; }
+    });
+    const off = el('button', 'quiet', 'Disconnect');
+    off.addEventListener('click', async () => {
+      err.textContent = '';
+      try { await api('DELETE', '/v1/factory/jira/oauth'); await refreshFactory(); } catch (x) { err.textContent = x.message; }
+    });
+    kids.push(form, el('div', 'row'), err);
+    kids[kids.length - 2].append(off);
+    if (manual.dataset.touched !== '1') manual.open = false;
+  } else {
+    box.dataset.state = 'off';
+    if (oa.error) kids.push(el('p', 'error', oa.error));
+    kids.push(connectBtn(oa.error ? 'Connect again' : 'Connect Jira'),
+      el('p', 'muted', "One click: you approve on Atlassian's page, and tickets start arriving. The factory acts in Jira as the person who approves."), err);
+    if (manual.dataset.touched !== '1') manual.open = false;
+  }
+  box.replaceChildren(...kids);
+}
+$('manual').addEventListener('toggle', (e) => { if (!e.target.classList.contains('bare')) e.target.dataset.touched = '1'; });
 async function refreshFactory() { try { factory = await api('GET', '/v1/factory'); renderFactory(); } catch (e) { /* the next change tries again */ } }
 $('jira-form').addEventListener('submit', async (e) => {
   e.preventDefault(); $('jira-error').textContent = '';

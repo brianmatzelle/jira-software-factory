@@ -30,7 +30,7 @@ column is built**; the first row is what the code was written for, the rest are 
 | Agent VMs | One sosad on one host, 3 Runs at once | A pool of hosts that can nest virtualization; sosa's front door already spreads VMs over hosts. The queue stays in Postgres. |
 | Code | A Forgejo VM | The organization's own git host. [`factory/forge.py`](factory/forge.py) and the agents' `mr` tool are what talk to it. |
 | Secrets | Plain columns in Postgres | A secrets manager. |
-| Connecting Jira | A webhook URL and secret, pasted | An Atlassian OAuth app: one click to install. |
+| Connecting Jira | A webhook URL and secret, pasted | An Atlassian OAuth app: one click to approve it, with the webhook registered by the hub. Pasting still works. |
 
 What does not hold yet is in [Limits](#limits-said-plainly).
 
@@ -123,13 +123,14 @@ Run states: `queued → provisioning → coding ⇄ reviewing → merging → me
 A state change and the trace event that records it are one transaction, fenced by the expected previous state and
 the lease owner (`DB.move`), so a hub that lost a Run cannot move it.
 
-API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, a shared run and `GET /health`):
+API (all under `Authorization: Bearer <factory token>` except the webhook, sign-up, a shared run, `GET /oauth/jira/callback` (Atlassian's return) and `GET /health`):
 
 | | |
 | --- | --- |
 | `POST /v1/factories {name, invite}` | make a factory (`invite` is the sign-up password) → `{id, token, webhook_url, webhook_secret}`; `/join` is the page for it |
 | `GET /v1/factory` | the factory as its page shows it: repositories, templates, policy, Jira connection, capacity |
-| `PUT /v1/factory/jira {site, email, token, done_transition?}` | connect Jira for writing back (checked against the site), or disconnect |
+| `PUT /v1/factory/jira {site, email, token, done_transition?}` | connect Jira for writing back (checked against the site), or disconnect; with only `done_transition` it sets where merged tickets go (`""` clears it) |
+| `POST /v1/factory/jira/oauth`, `DELETE /v1/factory/jira/oauth` | start the OAuth connection (→ `{ok, url}`, the Atlassian page to send the browser to), or remove it |
 | `POST /v1/repos {name, description, template?, import_url?, demo?}` | a repository on the git VM: from a template (the page always names one), imported, the demo library, or empty |
 | `GET /v1/apps`, `POST /v1/apps/{repo}/deploy` | served apps and their state; deploy the base branch's head again (202) |
 | `GET/PUT /v1/policy` | the routing policy by hand |
@@ -310,8 +311,12 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **No nested virtualization here.** This host's CPU cannot nest, so the VMs are siblings under one sosad and the
   hub is a host process. On a host that can (sosa's EC2 layout), the same `factory.yaml` describes an orchestrator
   VM with the others inside it.
-- **Jira is connected by pasting a URL and a secret** into Jira's webhook settings. A one-click install is an
-  Atlassian OAuth app, which is not written. Writing back to tickets (a comment, a transition) is on when a factory
+- **Jira is connected with one approval on Atlassian's page** (the "Connect Jira" button), when the hub has been
+  given the OAuth app. The connection is one person's grant: the factory acts in Jira as that person, sees the
+  projects they see, and loses the connection if they remove the app's access. The hub registers the webhook itself
+  for the projects that person can see and renews it (Atlassian expires it after 30 days). Pasting a webhook URL and
+  secret into Jira, with an API token, still works and is the way to have a service account act for the factory; a
+  factory connected through OAuth ignores a pasted webhook's deliveries so no event is applied twice. Writing back to tickets (a comment, a transition) is on when a factory
   gives an API token in the page (checked against Jira when saved), and is otherwise skipped. The token is a
   person's, or a service account's (scopes `read:jira-work`, `write:jira-work`, `read:jira-user`), so the factory
   writes under its own name; a service account's goes through `api.atlassian.com` by the site's cloud id. A merged ticket
@@ -325,7 +330,7 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 - **The forge's pages are public behind its sign-in** (`services.git.public_url`, a second hostname on the same
   tunnel). Each factory gets a read-only account for them, shown on its page; registration is off and nothing is
   visible without signing in. That account's password is one more plain column.
-- **Secrets at rest** (webhook secrets, the forge bots' tokens, a Jira API token) are plain columns in the db VM.
+- **Secrets at rest** (webhook secrets, the forge bots' tokens, a Jira API token, the OAuth access and refresh tokens) are plain columns in the db VM; the OAuth app's client secret is in the hub's home.
 - **Agents have no package registry.** The programmer's egress is the git VM only; a repository whose build fetches
   dependencies needs its registry named in the stack.
 - **Served apps are public and share a parent domain** with the factory. Anyone with the address can use one,
@@ -351,8 +356,12 @@ systemctl --user enable --now factory-hub cloudflared-factory
 
 Then give someone `/join` and the password (`bin/factory invite`, or `bin/factory invite --set ...`): they name a
 factory and get its key, and its orchestrator VM is made at once. In the factory: add a repository from a template,
-paste the webhook URL and secret into Jira (Settings → System → WebHooks, issue created and updated), and tell the
-orchestrator how to route.
+connect Jira, and tell the orchestrator how to route. Either press "Connect Jira", or paste the webhook URL and secret into Jira (Settings → System → WebHooks, issue created and updated).
+
+For the button, the hub needs the app: an OAuth 2.0 integration made at developer.atlassian.com/console with the classic Jira
+scopes `read:jira-work`, `write:jira-work` and `manage:jira-webhook`, its callback URL set to `<public_url>/oauth/jira/callback`,
+and its client id and secret in the hub's home as `jira-oauth.json` (`{"client_id": ..., "client_secret": ...}`, mode 600). Without
+that file the hub runs as before and the page shows only the pasted way.
 
 `bin/factory status` lists the factory's VMs and whether each is running. Without a Jira site,
 `bin/factory emit URL SECRET KEY --summary ... [--twice]` sends a webhook shaped and signed as Jira Cloud's.
