@@ -21,6 +21,11 @@ DEFAULT = {"trigger": {"status": "In Progress", "labels": []}, "cancel_statuses"
            "grouping": "repo", "routes": [], "default_repo": None, "review": {"rounds": 3}}
 
 
+def set_up(policy_version):
+    """A factory is set up from the first time a policy is put in force: version 1 is the default it starts with."""
+    return policy_version is not None and policy_version > 1
+
+
 def _strs(v, what, problems, most=50):
     if v is None:
         return []

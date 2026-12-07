@@ -976,6 +976,14 @@ class Slim(unittest.TestCase):
         self.assertEqual(jira.slim(s), s)
 
 
+class SetUp(unittest.TestCase):
+    def test_set_up(self):
+        self.assertFalse(policy.set_up(1))
+        self.assertTrue(policy.set_up(2))
+        self.assertTrue(policy.set_up(40))
+        self.assertFalse(policy.set_up(None))
+
+
 class PrivacyPage(unittest.TestCase):
     def test_page(self):
         here = os.path.dirname(os.path.abspath(__file__))

@@ -309,7 +309,7 @@ class Hub:
                 "repos": repos,
                 "templates": [{"name": t["name"], "description": t["description"], "app": t["app"]} for t in appsmod.templates().values()
                               if self.apps.enabled or not t["app"]],
-                "policy": fac["policy"], "policy_version": fac["policy_version"],
+                "policy": fac["policy"], "policy_version": fac["policy_version"], "set_up": policymod.set_up(fac["policy_version"]),
                 "jira": {"site": j.get("site"), "email": j.get("email"), "done_transition": j.get("done_transition"),
                          "connected": bool(j.get("token")) or bool(oa_ok),
                          "oauth": {"available": self.oauth_app is not None, "connected": bool(oa), "site": oa.get("site"), "error": oa.get("error"),

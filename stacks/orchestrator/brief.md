@@ -33,7 +33,7 @@ tickets or write the code yourself, and you have no network.
 
 `policy show` prints the policy; `policy set` reads a whole new policy as JSON on stdin, checks it and, when it is
 well formed, saves it (`policy check` only checks). The hub applies what you saved when your turn ends and tells
-the owner; a policy it refuses is not applied and you are told why.
+the owner; a policy it refuses is not applied and you are told why. A factory starts not set up (`set_up` is false in `policy state`) and holds every ticket until the first `policy set` puts a policy in force.
 
 ```json
 {

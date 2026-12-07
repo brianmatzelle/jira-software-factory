@@ -20,6 +20,8 @@ import time
 from . import jira, jiraconn, policy as policymod
 from .db import J, TERMINAL
 
+NOT_SET_UP = "this factory hasn't been told how to handle tickets yet: tell its orchestrator, then this starts"
+
 
 def branch_for(key):
     return "factory/" + re.sub(r"[^a-z0-9._-]+", "-", key.lower()).strip("-")
@@ -71,6 +73,10 @@ def apply(db, fac, ev):
     if moved_to and policymod.triggers(pol, row):
         placed = policymod.route(pol, row)
         if placed is None:
+            if not policymod.set_up(fac["policy_version"]):
+                if not hold_unset(db, row["id"]):
+                    return "recorded", "this issue already has a run under way", {"issue": i["key"]}
+                return "held", NOT_SET_UP, {"issue": i["key"]}
             if not want_dispatch(db, row["id"]):
                 return "recorded", "this issue already has a run under way", {"issue": i["key"]}
             return "unrouted", "no route fits this ticket; the orchestrator is asked where it goes", {"issue": i["key"]}
@@ -132,11 +138,25 @@ def want_dispatch(db, issue_id):
     return True
 
 
+def hold_unset(db, issue_id):
+    """A factory that hasn't been set up holds the ticket: no run, and the orchestrator is not asked. Not while it
+    has a run that isn't over. -> whether it is now held."""
+    row = db.one("UPDATE issues i SET dispatch = 'held', dispatch_note = %s, dispatch_at = now() WHERE i.id = %s "
+                 "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.issue_id = i.id AND r.state <> ALL(%s)) RETURNING i.factory_id",
+                 NOT_SET_UP, issue_id, list(TERMINAL))
+    if row is None:
+        return False
+    db.q("SELECT pg_notify('board', %s)", row["factory_id"])
+    return True
+
+
 def waiting(db, fac, held=False):
     """The tickets of this factory the orchestrator should be asked about now: in the trigger status and approved,
     no route fits, no run under way, and either marked (wanted; or asking for so long that the hub asking is gone;
     after a failed try, not for two minutes) or from before there was a mark and never run. With `held`, also
     every ticket it has yet to place, whatever the mark: what its owner may tell it about."""
+    if not held and not policymod.set_up(fac["policy_version"]):
+        return []
     rows = db.q("SELECT i.* FROM issues i WHERE i.factory_id = %s AND ("
                 "(i.dispatch = 'wanted' AND (i.dispatch_at IS NULL OR i.dispatch_at < now() - interval '2 minutes')) "
                 "OR (i.dispatch = 'asking' AND i.dispatch_at < now() - interval '15 minutes') "

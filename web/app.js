@@ -161,6 +161,7 @@ function renderFactory() {
   $('jira-state').textContent = j.connected ? `on, as ${j.email}` + `, merged tickets go to ${j.done_transition || 'done'}` : 'off';
   if (document.activeElement.closest('#jira-form') === null) { $('jira-site').value = j.site || ''; $('jira-email').value = j.email || ''; $('jira-done').value = j.done_transition || ''; }
   renderOauth(j.oauth || {}, j);
+  $('not-set-up').classList.toggle('hidden', factory.set_up !== false);
   $('policy').textContent = JSON.stringify(factory.policy, null, 2); $('policy-version').textContent = factory.policy_version;
 }
 // The "Connect Jira" card's OAuth part: nothing when the hub has no app; a button, or the connection's state.

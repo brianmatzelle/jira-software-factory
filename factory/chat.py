@@ -24,6 +24,11 @@ def box_name(fid):
 
 
 ASK_AT_ONCE = 10        # tickets handed to the orchestrator in one turn; the rest are asked about in the next
+NOT_SET_UP = ("[From the factory, not the owner.] This factory has not been set up: no policy has been put in force, so every ticket is held "
+              "and nothing runs. Before anything else, find out from the owner which tickets should start work (which projects, labels or types, "
+              "and at which status), which repository each kind goes to (make one if there is none), and anything about how they want the work "
+              "done. Then put a policy in force with `policy set`: that is what starts the factory, and tickets held until now start if a route "
+              "fits them. Do not put a policy in force until the owner has said what they want.")
 DISPATCH = ("""[From the factory, not the owner.] {n} ticket(s) moved to the trigger status and no route fits: {keys}. """
             """They are under `waiting_for_you` in `policy state`, with their descriptions. The factory's repositories as they are """
             """now (they may have changed since you last looked): {repos}. Place each one now: """
@@ -63,7 +68,7 @@ def state_for(db, fac, cfg, asking=None):
             "templates": [{"name": t["name"], "description": t["description"], "served": t["app"]}
                           for t in appsmod.templates().values() if serves or not t["app"]],
             "jira": {"seen": facets, "tickets_seen": len(issues), "recent_tickets": recent},
-            "policy": fac["policy"], "policy_version": fac["policy_version"],
+            "policy": fac["policy"], "policy_version": fac["policy_version"], "set_up": policymod.set_up(fac["policy_version"]),
             "runs_under_way_or_queued": live,
             "host": {"runs_at_once": cfg["capacity"]["runs"]}}
 
@@ -122,7 +127,7 @@ class Chat:
             self.busy.add(fid)
         try:
             self.add(fid, "you", {"text": text}, send)
-            self.turn(fac, text, "the owner", send)
+            self.turn(fac, text if policymod.set_up(fac["policy_version"]) else NOT_SET_UP + "\n\n" + text, "the owner", send)
         except sosamod.SosaError as e:
             send({"type": "error", "message": str(e)})
             self.add(fid, "system", {"text": f"The orchestrator couldn't be reached ({e}). Nothing changed."}, send)

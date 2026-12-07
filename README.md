@@ -184,7 +184,7 @@ the policy back, validates it again, versions it and applies it, and queues any 
 route. `grouping` decides allocation: `repo` (the default: one long-lived programmer VM per repository, its tickets
 one after another), `route`, or `ticket` (a fresh VM per Run, in parallel).
 
-**A ticket no route fits is the orchestrator's to place.** A ticket a route fits starts at once and no model is
+**A ticket no route fits is the orchestrator's to place.** (A factory that has never had a policy put in force is not set up: it holds every ticket, marked `held`, and does not ask the orchestrator; the first policy starts it, and the held tickets a route fits then start.) A ticket a route fits starts at once and no model is
 asked. One that fits none is not left waiting for a label: intake marks the Issue's row (`issues.dispatch =
 'wanted'`, still one transaction and no network), and the hub then starts a turn with the factory's orchestrator
 in the same conversation its owner uses ([`factory/chat.py`](factory/chat.py), `dispatch`): the ticket's title and
@@ -305,6 +305,7 @@ Two things here are not among the four steps, and are written up in [docs/beyond
 
 ## Limits, said plainly
 
+- **A new factory does nothing with tickets** until its owner has told the orchestrator how to handle them (sign-up with Jira included).
 - **One host, one hub.** The leases, the advisory-locked claim and `LISTEN/NOTIFY` are what several hubs need, and
   were written for that, but one hub is what runs. The db VM is a single Postgres with no replica; a snapshot of its
   disk is the backup. sosa's front door already spreads boxes over several hosts, which is how this grows past one
