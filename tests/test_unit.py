@@ -706,7 +706,13 @@ class FakeDB:
 
     def q(self, sql, *a):
         self.writes += 1
-        self.row = a[0]
+        if "'{oauth,webhook}'" in sql:  # one key merged in, nothing beside it written
+            j = self.jira
+            wh = j["oauth"].setdefault("webhook", {})
+            wh.update(json.loads(a[0]))
+            self.row = json.dumps(j)
+        else:
+            self.row = a[0]
         return []
 
     @property
@@ -772,6 +778,144 @@ class JiraConn(unittest.TestCase):
     def test_no_oauth_or_no_app(self):
         self.assertIsNone(jiraconn.fresh(FakeDB({"token": "t"}), CONN_APP, "f", 1000))
         self.assertIsNone(jiraconn.fresh(FakeDB(conn(5000)), None, "f", 1000))
+
+
+def bearer(secret, **over):
+    def seg(o):
+        return base64.urlsafe_b64encode(json.dumps(o).encode()).rstrip(b"=").decode()
+    claims = {"iss": "i", "exp": 5000, "context": {"cloudId": "c"}, **over}
+    head = seg({"alg": "HS256", "typ": "JWT"})
+    body = seg(claims)
+    sig = base64.urlsafe_b64encode(hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+    return f"Bearer {head}.{body}.{sig}"
+
+
+class FakeApi:
+    OAuthError = jo.OAuthError
+
+    def __init__(self, keys=("OPS", "KAN"), fail=None, ext=None):
+        self.keys, self.fail, self.ext, self.calls = list(keys), fail, ext, []
+
+    def projects(self, base, token):
+        self.calls.append(("projects", base, token))
+        return sorted(self.keys)
+
+    def jql_for(self, keys):
+        return jo.jql_for(keys)
+
+    def register(self, base, token, url, jql):
+        self.calls.append(("register", url, jql))
+        if self.fail:
+            raise self.fail
+        return 7
+
+    def extend(self, base, token, ids):
+        self.calls.append(("extend", ids))
+        return self.ext
+
+    def unregister(self, base, token, ids):
+        self.calls.append(("unregister", ids))
+
+
+URL = "https://hub.example/hooks/jira/f"
+
+
+class Webhook(unittest.TestCase):
+    def test_plan(self):
+        w = {"id": 1, "projects": ["KAN", "OPS"], "expires_at": 100 * 86400}
+        keys = ["OPS", "KAN"]
+        now = 50 * 86400
+        self.assertEqual(jiraconn.plan(None, keys, now), "register")
+        self.assertEqual(jiraconn.plan({"projects": keys, "expires_at": 10**9}, keys, now), "register")
+        self.assertEqual(jiraconn.plan(w, ["KAN"], now), "register")
+        self.assertEqual(jiraconn.plan(w, keys, 101 * 86400), "register")
+        self.assertEqual(jiraconn.plan(w, keys, 95 * 86400), "extend")
+        self.assertEqual(jiraconn.plan(w, keys, now), "keep")
+
+    def test_register_first_time(self):
+        db, api = FakeDB(conn(5000)), FakeApi()
+        self.assertEqual(jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=api), "register")
+        self.assertIn(("register", URL, "project in (KAN, OPS)"), api.calls)
+        self.assertFalse([c for c in api.calls if c[0] == "unregister"])
+        self.assertEqual(db.jira["oauth"]["webhook"], {"id": 7, "projects": ["KAN", "OPS"], "expires_at": 1000 + 30 * 86400, "error": None})
+
+    def test_register_replaces_old_after_new(self):
+        c = conn(5000)
+        c["oauth"]["webhook"] = {"id": 3, "projects": ["KAN"], "expires_at": 10**9, "error": None}
+        db, api = FakeDB(c), FakeApi()
+        jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=api)
+        names = [x[0] for x in api.calls]
+        self.assertLess(names.index("register"), names.index("unregister"))
+        self.assertIn(("unregister", [3]), api.calls)
+        self.assertEqual(db.jira["oauth"]["webhook"]["id"], 7)
+
+    def test_extend(self):
+        c = conn(5000)
+        c["oauth"]["webhook"] = {"id": 3, "projects": ["KAN", "OPS"], "expires_at": 1000 + 86400, "error": None}
+        db, api = FakeDB(c), FakeApi(ext=123456)
+        self.assertEqual(jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=api), "extend")
+        self.assertIn(("extend", [3]), api.calls)
+        self.assertEqual(db.jira["oauth"]["webhook"]["expires_at"], 123456)
+        api = FakeApi(ext=None)
+        jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=api)
+        self.assertEqual(db.jira["oauth"]["webhook"]["expires_at"], 1000 + 30 * 86400)
+
+    def test_keep_and_no_connection(self):
+        c = conn(5000)
+        c["oauth"]["webhook"] = {"id": 3, "projects": ["KAN", "OPS"], "expires_at": 10**9, "error": None}
+        self.assertEqual(jiraconn.upkeep(FakeDB(c), CONN_APP, "f", URL, 1000, api=FakeApi()), "keep")
+        self.assertIsNone(jiraconn.upkeep(FakeDB({"token": "t"}), CONN_APP, "f", URL, 1000, api=FakeApi()))
+
+    def test_no_project(self):
+        db = FakeDB(conn(5000))
+        self.assertIsNone(jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=FakeApi(keys=())))
+        self.assertEqual(db.jira["oauth"]["webhook"]["error"], "this Jira account sees no project")
+
+    def test_register_error_is_stored_not_raised(self):
+        c = conn(5000)
+        c["oauth"]["webhook"] = {"id": 3, "projects": ["KAN"], "expires_at": 10**9, "error": None}
+        db = FakeDB(c)
+        jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=FakeApi(fail=jo.OAuthError(400, "x" * 300)))
+        wh = db.jira["oauth"]["webhook"]
+        self.assertEqual((wh["error"], wh["id"], wh["projects"]), ("x" * 200, 3, ["KAN"]))
+
+    def test_tokens_untouched(self):
+        db = FakeDB(conn(5000))
+        jiraconn.upkeep(db, CONN_APP, "f", URL, 1000, api=FakeApi())
+        oa = db.jira["oauth"]
+        self.assertEqual((oa["access_token"], oa["refresh_token"], oa["expires_at"]), ("old-a", "old-r", 5000))
+
+
+class Admit(unittest.TestCase):
+    SECRET = "wh"
+    RAW = b'{"a": 1}'
+
+    def sig(self, secret=None):
+        return {"x-hub-signature": "sha256=" + hmac.new((secret or self.SECRET).encode(), self.RAW, hashlib.sha256).hexdigest()}
+
+    def admit(self, j, headers, app=CONN_APP):
+        return jiraconn.admit(j, self.SECRET, headers, self.RAW, app, 1000)
+
+    def test_pasted(self):
+        self.assertEqual(self.admit(None, self.sig()), ("apply", None))
+        self.assertEqual(self.admit(conn(5000), self.sig()), ("apply", None))
+        self.assertEqual(self.admit(conn(5000), self.sig("other"))[0], "refuse")
+        c = conn(5000)
+        c["oauth"]["webhook"] = {"id": 3}
+        self.assertEqual(self.admit(c, self.sig())[0], "ignore")
+        self.assertEqual(self.admit(c, self.sig("other")), ("refuse", "X-Hub-Signature doesn't match this factory's secret"))
+
+    def test_bearer(self):
+        h = lambda **k: {"authorization": bearer("s", **k)}  # noqa: E731
+        self.assertEqual(self.admit(conn(5000), h()), ("apply", None))
+        self.assertEqual(self.admit(conn(5000), h(context={"cloudId": "elsewhere"}))[0], "refuse")
+        self.assertEqual(self.admit(conn(5000), {"authorization": bearer("not-s")})[0], "refuse")
+        self.assertEqual(self.admit(conn(5000), h(), app=None)[0], "refuse")
+        self.assertEqual(self.admit({"token": "t"}, h())[0], "refuse")
+
+    def test_neither(self):
+        self.assertEqual(self.admit(conn(5000), {})[0], "refuse")
+        self.assertEqual(self.admit(None, {"authorization": "Basic x"})[0], "refuse")
 
 
 if __name__ == "__main__":

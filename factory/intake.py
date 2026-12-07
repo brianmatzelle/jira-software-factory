@@ -15,8 +15,9 @@ what the Issue already shows changes nothing.
 """
 import json
 import re
+import time
 
-from . import jira, policy as policymod
+from . import jira, jiraconn, policy as policymod
 from .db import J, TERMINAL
 
 
@@ -24,10 +25,11 @@ def branch_for(key):
     return "factory/" + re.sub(r"[^a-z0-9._-]+", "-", key.lower()).strip("-")
 
 
-def handle(db, fac, headers, raw):
+def handle(db, fac, headers, raw, app=None):
     """-> (HTTP status, body). `headers` has lower-case names. `fac` is the factory row the URL named."""
-    if not jira.verify(fac["webhook_secret"], raw, headers.get("x-hub-signature")):
-        return 401, {"ok": False, "error": "signature", "message": "X-Hub-Signature doesn't match this factory's secret"}
+    verdict, why = jiraconn.admit(fac["jira"], fac["webhook_secret"], headers, raw, app, time.time())
+    if verdict == "refuse":
+        return 401, {"ok": False, "error": "signature", "message": why}
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -41,7 +43,10 @@ def handle(db, fac, headers, raw):
         if row is None:
             first = db.one("SELECT outcome, detail FROM deliveries WHERE factory_id = %s AND source = 'jira' AND dedupe_key = %s", fac["id"], key)
             return 200, {"ok": True, "duplicate": True, **(first or {})}
-        outcome, detail, extra = ("ignored", "no issue in the payload", {}) if ev is None else apply(db, fac, ev)
+        if verdict == "ignore":
+            outcome, detail, extra = "ignored", why, {}
+        else:
+            outcome, detail, extra = ("ignored", "no issue in the payload", {}) if ev is None else apply(db, fac, ev)
         db.q("UPDATE deliveries SET outcome = %s, detail = %s WHERE id = %s", outcome, detail, row["id"])
     return 200, {"ok": True, "duplicate": False, "outcome": outcome, "detail": detail, **extra}
 

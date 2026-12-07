@@ -148,6 +148,25 @@ class Hub:
         self.engine.start()
         self.apps.start()
         self.chat.start()
+        if self.oauth_app is not None:
+            threading.Thread(target=self.webhooks_forever, daemon=True, name="jira-webhooks").start()
+
+    def webhook_url(self, fid):
+        return f"{self.public}/hooks/jira/{fid}"
+
+    def webhooks_forever(self):
+        """A minute after the start and every six hours: each connected factory's webhook is registered, extended or kept."""
+        time.sleep(60)
+        while True:
+            try:
+                for r in self.db.q("SELECT id FROM factories WHERE jira ? 'oauth'"):
+                    try:
+                        jiraconn.upkeep(self.db, self.oauth_app, r["id"], self.webhook_url(r["id"]))
+                    except Exception as e:  # noqa: BLE001
+                        log(f"jira-webhooks: factory {r['id']}: {type(e).__name__}: {e}")
+            except Exception as e:  # noqa: BLE001
+                log(f"jira-webhooks: {type(e).__name__}: {e}")
+            time.sleep(6 * 3600)
 
     def listen_forever(self):
         """One connection that only listens. What it hears wakes streams, the scheduler, and a run being cancelled."""
@@ -264,7 +283,9 @@ class Hub:
                 "policy": fac["policy"], "policy_version": fac["policy_version"],
                 "jira": {"site": j.get("site"), "email": j.get("email"), "done_transition": j.get("done_transition"),
                          "connected": bool(j.get("token")) or bool(oa_ok),
-                         "oauth": {"available": self.oauth_app is not None, "connected": bool(oa), "site": oa.get("site"), "error": oa.get("error")}},
+                         "oauth": {"available": self.oauth_app is not None, "connected": bool(oa), "site": oa.get("site"), "error": oa.get("error"),
+                                   "events": (oa.get("webhook") or {}).get("id") is not None, "projects": (oa.get("webhook") or {}).get("projects") or [],
+                                   "webhook_error": (oa.get("webhook") or {}).get("error")}},
                 "capacity": {"runs_at_once": self.cfg["capacity"]["runs"], "under_way": live, "queued": queued},
                 "orchestrator_busy": fid in self.chat.busy}
 
@@ -570,6 +591,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.page(400, f"Jira was not connected: {e.text[:200]}")
         except (KeyError, TypeError, IndexError):
             return self.page(400, "Jira was not connected: Atlassian's answer was not what we expected.")
+        try:
+            jiraconn.upkeep(db, app, fid, hub.webhook_url(fid))
+        except Exception as e:  # noqa: BLE001
+            log(f"factory {fid}: webhook after connecting: {type(e).__name__}: {e}")
         return self.redirect(hub.public + "/")
 
     def route(self, method):
@@ -588,7 +613,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fac = db.one("SELECT * FROM factories WHERE id = %s", p[2])
             if fac is None:
                 raise Refused(404, "no_factory", "no such factory")
-            code, out = intake.handle(db, fac, {k.lower(): v for k, v in self.headers.items()}, raw)
+            code, out = intake.handle(db, fac, {k.lower(): v for k, v in self.headers.items()}, raw, hub.oauth_app)
             return self.reply(code, out)
         # -- a shared run: no factory token; the link's token names one run and reads only that
         if method == "GET" and len(p) in (3, 4) and p[:2] == ["v1", "shared"] and (len(p) == 3 or p[3] == "stream"):
@@ -610,6 +635,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, hub.factory_view(fac))
         if p == ["v1", "factory", "jira", "oauth"] and method in ("POST", "DELETE"):
             if method == "DELETE":
+                try:
+                    wid = (((fac["jira"] or {}).get("oauth") or {}).get("webhook") or {}).get("id")
+                    if wid is not None and hub.oauth_app is not None:
+                        j = jiraconn.fresh(db, hub.oauth_app, fid)
+                        if j:
+                            jiraoauth.unregister(jiramod.GATEWAY + j["oauth"]["cloud_id"], j["oauth"]["access_token"], [wid])
+                except Exception as e:  # noqa: BLE001
+                    log(f"factory {fid}: couldn't unregister the webhook while disconnecting: {type(e).__name__}: {e}")
                 db.q("UPDATE factories SET jira = COALESCE(jira, '{}'::jsonb) - 'oauth' WHERE id = %s", fid)
                 return self.reply(200, {"ok": True})
             if hub.oauth_app is None:
@@ -618,15 +651,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True, "url": jiraoauth.authorize_url(hub.oauth_app["client_id"], hub.public + "/oauth/jira/callback", state)})
         if p == ["v1", "factory", "jira"] and method == "PUT":
             b = self.body()
-            keep = db.one("SELECT jira FROM factories WHERE id = %s", fid)["jira"] or {}
             only_done = "done_transition" in b and not any(k in b for k in ("site", "email", "token", "cloud_id"))
             if only_done:
-                j = dict(keep)
                 if b.get("done_transition"):
-                    j["done_transition"] = str(b["done_transition"]).strip()
+                    db.q("UPDATE factories SET jira = jsonb_set(COALESCE(jira, '{}'::jsonb), '{done_transition}', %s::jsonb) WHERE id = %s",
+                         J(str(b["done_transition"]).strip()), fid)
                 else:
-                    j.pop("done_transition", None)
-                db.q("UPDATE factories SET jira = %s WHERE id = %s", J(j), fid)
+                    db.q("UPDATE factories SET jira = COALESCE(jira, '{}'::jsonb) - 'done_transition' WHERE id = %s", fid)
                 return self.reply(200, {"ok": True, "as": None})
             j = {k: str(b[k]).strip() for k in ("site", "email", "token", "done_transition") if b.get(k)}
             if j.get("site") and not re.match(r"^https://[a-z0-9.-]+\.atlassian\.net/?$", j["site"]):
@@ -641,9 +672,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     who = jiramod.Client(j).call("GET", "/rest/api/2/myself").get("displayName")
                 except Exception as e:  # noqa: BLE001
                     raise Refused(400, "jira", f"Jira refused that email and token ({str(e)[:120]})")
-            if keep.get("oauth"):
-                j["oauth"] = keep["oauth"]
-            db.q("UPDATE factories SET jira = %s WHERE id = %s", J(j), fid)
+            db.q("UPDATE factories SET jira = (COALESCE(jira, '{}'::jsonb) - 'site' - 'email' - 'token' - 'cloud_id' - 'done_transition') || %s::jsonb WHERE id = %s",
+                 J(j), fid)
             return self.reply(200, {"ok": True, "as": who})
         if p == ["v1", "repos"] and method == "POST":
             return self.reply(201, {"ok": True, "repo": hub.make_repo(fac, self.body())})
